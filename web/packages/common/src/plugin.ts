@@ -108,6 +108,7 @@ export { ControlledSelect } from '@nemo/common/src/components/form/ControlledSel
 export { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 export { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 
+export { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 export { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 export type {
   ApiFilter,

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { getErrorMessage } from '@nemo/common/src/utils/error';
 import type { DataDesignerConfig } from '@nemo/sdk/generated/data-designer/schema';
 import {
@@ -8,7 +9,7 @@ import {
   type PreviewRecord,
   streamPreview,
 } from '@studio/components/NewDataDesignerJobForm/previewApi';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 const PREVIEW_PATH_TEMPLATE = '/apis/data-designer/v2/workspaces/:workspace/preview';
 
@@ -59,24 +60,16 @@ export function usePreview({
   const [previewError, setPreviewError] = useState<string | undefined>(undefined);
   const [hasPreviewRun, setHasPreviewRun] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-  /** Identifies the newest run, so a superseded one can't clear state that isn't its own. */
-  const runIdRef = useRef(0);
-
-  const stopPreview = useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
-  useEffect(() => stopPreview, [stopPreview]);
+  const latestRun = useLatestAbortController();
+  const stopPreview = latestRun.abort;
 
   const appendLogLine = useCallback((line: string) => {
     setPreviewLogs((prev) => (prev ? `${prev}\n${line}` : line));
   }, []);
 
   const runPreview = useCallback(async () => {
-    const runId = ++runIdRef.current;
-    const isCurrent = () => runIdRef.current === runId;
-    abortRef.current?.abort();
-    abortRef.current = null;
+    const controller = latestRun.renew();
+    const isCurrent = () => latestRun.isCurrent(controller);
 
     const failBeforeStreaming = (message: string) => {
       setPreviewLogs(message);
@@ -106,8 +99,7 @@ export function usePreview({
     setPreviewColumnOrder(configColumnNames(config));
     setPreviewError(undefined);
     setHasPreviewRun(true);
-    abortRef.current = new AbortController();
-    const signal = abortRef.current.signal;
+    const { signal } = controller;
     setIsPreviewing(true);
 
     try {
@@ -149,10 +141,9 @@ export function usePreview({
     } finally {
       if (isCurrent()) {
         setIsPreviewing(false);
-        abortRef.current = null;
       }
     }
-  }, [workspace, accessToken, getCurrentConfig, appendLogLine]);
+  }, [latestRun, workspace, accessToken, getCurrentConfig, appendLogLine]);
 
   return {
     previewLogs,

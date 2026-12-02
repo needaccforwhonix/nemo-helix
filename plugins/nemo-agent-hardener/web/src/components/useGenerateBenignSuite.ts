@@ -10,6 +10,7 @@ import {
   type ReviewPrompt,
   type SuiteRow,
 } from '@agent-hardener/components/hitlTypes';
+import { pollRunForJob } from '@agent-hardener/components/pollRunForJob';
 import {
   currentActivity,
   reconSteps,
@@ -22,7 +23,7 @@ import {
 } from '@agent-hardener/generated/api';
 import type { AgentHardenerRun } from '@agent-hardener/generated/schema';
 import { useToast } from '@agent-hardener/host';
-import { CJobTerminalStatuses, getJobRefetchInterval } from '@nemo/common';
+import { CJobTerminalStatuses, getJobRefetchInterval, useLatestAbortController } from '@nemo/common';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 export interface GenerateBenignSuite {
@@ -55,36 +56,21 @@ export const useGenerateBenignSuite = (
 
   // The service-driven job creates its run record shortly after start (linked by job_id); poll for it so we
   // can subscribe to its event stream.
-  const pollRef = useRef<AbortController | null>(null);
-  useEffect(() => () => pollRef.current?.abort(), []);
+  const latestPoll = useLatestAbortController();
   const resolveRun = async (job: string): Promise<void> => {
-    pollRef.current?.abort();
-    const controller = new AbortController();
-    pollRef.current = controller;
-    const { signal } = controller;
-    for (let attempt = 0; attempt < 15; attempt++) {
-      let runs: AgentHardenerRun[] | undefined;
-      try {
-        const { data } = await agentHardenerListRuns(
-          workspace,
-          { sort: '-created_at', page_size: 20 },
-          signal
-        );
-        runs = data as AgentHardenerRun[] | undefined;
-      } catch (error) {
-        if (signal.aborted) {
-          return;
-        }
+    const { signal } = latestPoll.renew();
+    try {
+      const foundRunName = await pollRunForJob(workspace, job, {
+        attempts: 15,
+        intervalMs: 1000,
+        signal,
+      });
+      if (foundRunName) {
+        setRunName(foundRunName);
+      }
+    } catch (error) {
+      if (!signal.aborted) {
         throw error;
-      }
-      const run = runs?.find((r) => r.job_id === job);
-      if (run?.name) {
-        setRunName(run.name);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      if (signal.aborted) {
-        return;
       }
     }
   };

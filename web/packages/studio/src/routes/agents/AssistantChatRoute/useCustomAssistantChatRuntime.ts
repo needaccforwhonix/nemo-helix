@@ -26,8 +26,9 @@ import {
   groupConsecutiveAssistantSubtleToolCalls,
   isAssistantThinkingPart,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
+import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { getAssistantCompletedMessageParts } from '@studio/routes/agents/AssistantChatRoute/toolParts';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 export interface CustomAssistantRunContext {
   prompt: string;
@@ -159,8 +160,7 @@ export const useCustomAssistantChatRuntime = ({
   const [messages, setMessages] = useState<readonly ThreadMessageLike[]>(initialMessages);
   const [isRunning, setIsRunning] = useState(false);
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  useEffect(() => () => abortControllerRef.current?.abort(), []);
+  const latestRun = useLatestAbortController();
 
   const setThreadMessages = useCallback((nextMessages: readonly ThreadMessageLike[]) => {
     messagesRef.current = nextMessages;
@@ -211,10 +211,8 @@ export const useCustomAssistantChatRuntime = ({
       const prompt = latestMessage ? getMessageText(latestMessage).trim() : '';
       if (!prompt) return;
 
-      abortControllerRef.current?.abort();
-      const runController = new AbortController();
-      abortControllerRef.current = runController;
-      const isCurrentRun = () => abortControllerRef.current === runController;
+      const runController = latestRun.renew();
+      const isCurrentRun = () => latestRun.isCurrent(runController);
 
       let assistantMessageId: string | null = null;
       let responseText = '';
@@ -405,8 +403,7 @@ export const useCustomAssistantChatRuntime = ({
         );
         onError?.(error instanceof Error ? error : new Error(errorMessage));
       } finally {
-        if (abortControllerRef.current === runController) {
-          abortControllerRef.current = null;
+        if (isCurrentRun()) {
           setIsRunning(false);
         }
       }
@@ -414,6 +411,7 @@ export const useCustomAssistantChatRuntime = ({
     [
       completeAssistantMessageContent,
       describeError,
+      latestRun,
       onBeforeRun,
       onError,
       onRun,
@@ -464,7 +462,7 @@ export const useCustomAssistantChatRuntime = ({
   );
 
   const handleCancel = useCallback(async () => {
-    abortControllerRef.current?.abort();
+    latestRun.abort();
     setIsRunning(false);
     setThreadMessages(
       messagesRef.current.map((message) =>
@@ -473,21 +471,21 @@ export const useCustomAssistantChatRuntime = ({
           : message
       )
     );
-  }, [setThreadMessages]);
+  }, [latestRun, setThreadMessages]);
 
   const handleReset = useCallback(() => {
-    abortControllerRef.current?.abort();
+    latestRun.abort();
     setIsRunning(false);
     setThreadMessages([]);
-  }, [setThreadMessages]);
+  }, [latestRun, setThreadMessages]);
 
   const replaceMessages = useCallback(
     (nextMessages: readonly ThreadMessageLike[]) => {
-      abortControllerRef.current?.abort();
+      latestRun.abort();
       setIsRunning(false);
       setThreadMessages(nextMessages);
     },
-    [setThreadMessages]
+    [latestRun, setThreadMessages]
   );
 
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
