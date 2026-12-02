@@ -26,11 +26,21 @@ export const useRunWarGame = (workspace: string) => {
     pollRef.current = controller;
     const { signal } = controller;
     for (let attempt = 0; attempt < 60; attempt++) {
-      const { data } = await agentHardenerListRuns(workspace, { sort: '-created_at', page_size: 20 });
-      if (signal.aborted) {
-        return;
+      let runs: AgentHardenerRun[] | undefined;
+      try {
+        const { data } = await agentHardenerListRuns(
+          workspace,
+          { sort: '-created_at', page_size: 20 },
+          signal
+        );
+        runs = data as AgentHardenerRun[] | undefined;
+      } catch (error) {
+        if (signal.aborted) {
+          return;
+        }
+        throw error;
       }
-      const run = (data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === jobName);
+      const run = runs?.find((r) => r.job_id === jobName);
       if (run?.name) {
         navigate(getAgentHardenerRunDetailsRoute(workspace, run.name));
         return;

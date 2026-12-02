@@ -61,17 +61,31 @@ export const useGenerateBenignSuite = (
     pollRef.current?.abort();
     const controller = new AbortController();
     pollRef.current = controller;
+    const { signal } = controller;
     for (let attempt = 0; attempt < 15; attempt++) {
-      const { data } = await agentHardenerListRuns(workspace, { sort: '-created_at', page_size: 20 });
-      if (controller.signal.aborted) {
-        return;
+      let runs: AgentHardenerRun[] | undefined;
+      try {
+        const { data } = await agentHardenerListRuns(
+          workspace,
+          { sort: '-created_at', page_size: 20 },
+          signal
+        );
+        runs = data as AgentHardenerRun[] | undefined;
+      } catch (error) {
+        if (signal.aborted) {
+          return;
+        }
+        throw error;
       }
-      const run = (data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === job);
+      const run = runs?.find((r) => r.job_id === job);
       if (run?.name) {
         setRunName(run.name);
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (signal.aborted) {
+        return;
+      }
     }
   };
 
