@@ -18,6 +18,13 @@ const client = (process.env.ORVAL_CLIENT as OutputClient) ?? DEFAULT_CLIENT;
 const isZodClient = client === 'zod';
 const servicePath = serviceConfigs[process.env.ORVAL_SERVICE as keyof typeof serviceConfigs]?.path;
 
+const STREAMING_OPERATION_IDS = [
+  'PreviewFunction__route_apis_data_designer_v2_workspaces__workspace__preview_post',
+  'PreviewFunction__route_apis_anonymizer_v2_workspaces__workspace__preview_post',
+  'create_sample_agent_apis_agents_v2_sample_agent_post',
+  'stream_deployment_logs_apis_agents_v2_workspaces__workspace__deployments__name__logs_stream_get',
+];
+
 const configs = {
   nemoMicroservices: {
     input,
@@ -44,6 +51,14 @@ const configs = {
               path: `./generated/fetchers/${servicePath}.ts`,
               name: 'customFetch',
             }
+          : undefined,
+        operations: !isZodClient
+          ? Object.fromEntries(
+              STREAMING_OPERATION_IDS.map((operationId) => [
+                operationId,
+                { mutator: { path: './src/utils/streamFetch.ts', name: 'streamFetch' } },
+              ])
+            )
           : undefined,
         operationName: operationNameOverride,
         fetch: {

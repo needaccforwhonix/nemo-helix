@@ -15,10 +15,13 @@ export interface ReadSseStreamOptions {
   flushIncompleteEvent?: boolean;
 }
 
+export type SseConnect = (
+  headers: Record<string, string>,
+  signal: AbortSignal
+) => Promise<Response>;
+
 export interface StreamSseOptions {
   signal: AbortSignal;
-  headers?: HeadersInit;
-  credentials?: RequestCredentials;
   onEvent: (event: SseEvent) => void;
   onError?: (error: unknown) => void;
   // Sent as Last-Event-ID on the *first* connect so the server resumes from a
@@ -113,24 +116,20 @@ const abortableDelay = (ms: number, signal: AbortSignal): Promise<void> =>
     signal.addEventListener('abort', onAbort, { once: true });
   });
 
-export const streamSse = async (url: string, options: StreamSseOptions): Promise<void> => {
-  const { signal, headers, credentials, onEvent, onError, initialLastEventId } = options;
+export const streamSse = async (connect: SseConnect, options: StreamSseOptions): Promise<void> => {
+  const { signal, onEvent, onError, initialLastEventId } = options;
   let lastEventId: string | undefined = initialLastEventId;
   let retryMs = INITIAL_RETRY_MS;
 
   while (!signal.aborted) {
     try {
-      const requestHeaders = new Headers(headers);
-      requestHeaders.set('Accept', 'text/event-stream');
-      if (lastEventId) {
-        requestHeaders.set('Last-Event-ID', lastEventId);
-      }
-
-      const response = await fetch(url, {
-        signal,
-        credentials,
-        headers: requestHeaders,
-      });
+      const response = await connect(
+        {
+          Accept: 'text/event-stream',
+          ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
+        },
+        signal
+      );
       if (!response.ok || !response.body) {
         const err = new Error(`SSE request failed: ${response.status}`);
         if (!response.ok && isFatalStatus(response.status)) {

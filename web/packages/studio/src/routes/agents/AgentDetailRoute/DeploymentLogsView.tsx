@@ -6,15 +6,13 @@ import { ExpandableMessage } from '@nemo/common/src/components/ExpandableMessage
 import { LogViewer } from '@nemo/common/src/components/LogViewer';
 import { logger } from '@nemo/common/src/utils/logger';
 import {
-  getAgentsStreamDeploymentLogsQueryKey,
+  agentsStreamDeploymentLogs,
   useAgentsGetDeployment,
   useAgentsGetDeploymentLogs,
 } from '@nemo/sdk/generated/agents/agent-deployments';
 import type { AgentDeployment, AgentDeploymentStatus } from '@nemo/sdk/generated/agents/schema';
 import type { HelixJobLog } from '@nemo/sdk/generated/platform/schema';
-import { withHelixBrowserAuthRequest } from '@nemo/sdk/src/utils/platformRequest';
 import { Block, Stack, Text } from '@nvidia/foundations-react-core';
-import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { useOidcBearerToken } from '@studio/providers/auth/useOidcBearerToken';
 import { streamSse } from '@studio/util/sseStream';
 import { type FC, useEffect, useMemo, useState } from 'react';
@@ -112,46 +110,43 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentNa
 
   useEffect(() => {
     if (!deploymentName || isLoading) return;
-    const url = `${PLATFORM_BASE_URL}${getAgentsStreamDeploymentLogsQueryKey(workspace, deploymentName)[0]}`;
     const controller = new AbortController();
     setStreamStopped(false);
-    void (async () => {
-      try {
-        const request = await withHelixBrowserAuthRequest({
-          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
-        });
-        if (controller.signal.aborted) return;
-
-        await streamSse(url, {
-          signal: controller.signal,
-          credentials: request.credentials,
-          headers: request.headers,
-          initialLastEventId: tailOffset != null ? String(tailOffset) : undefined,
-          onEvent: (event) => {
-            try {
-              const parsed = JSON.parse(event.data) as HelixJobLog;
-              setStreamedLines((prev) => {
-                const next = [...prev, parsed];
-                return next.length > MAX_STREAMED_LINES
-                  ? next.slice(next.length - MAX_STREAMED_LINES)
-                  : next;
-              });
-            } catch {
-              // ignore malformed lines
-            }
+    void streamSse(
+      (headers, signal) =>
+        agentsStreamDeploymentLogs(
+          workspace,
+          deploymentName,
+          {
+            headers: accessToken ? { ...headers, Authorization: `Bearer ${accessToken}` } : headers,
           },
-          onError: (err) => {
-            logger.warn(`Log stream interrupted for deployment ${deploymentName}; retrying`, err);
-          },
-        });
-        if (!controller.signal.aborted) setStreamStopped(true);
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          logger.warn(`Unable to start log stream for deployment ${deploymentName}`, error);
-          setStreamStopped(true);
-        }
+          signal
+        ),
+      {
+        signal: controller.signal,
+        initialLastEventId: tailOffset != null ? String(tailOffset) : undefined,
+        onEvent: (event) => {
+          try {
+            const parsed = JSON.parse(event.data) as HelixJobLog;
+            setStreamedLines((prev) => {
+              const next = [...prev, parsed];
+              return next.length > MAX_STREAMED_LINES
+                ? next.slice(next.length - MAX_STREAMED_LINES)
+                : next;
+            });
+          } catch {
+            // ignore malformed lines
+          }
+        },
+        onError: (err) => {
+          logger.warn(`Log stream interrupted for deployment ${deploymentName}; retrying`, err);
+        },
       }
-    })();
+    ).then(() => {
+      if (!controller.signal.aborted) {
+        setStreamStopped(true);
+      }
+    });
     return () => controller.abort();
   }, [workspace, deploymentName, accessToken, isLoading, tailOffset]);
 
