@@ -12,9 +12,11 @@ from typing import cast
 import httpx
 import pytest
 from bundle import BOOTSTRAP, WORKER_PATH, build_zip, digest, job_environment, job_request
+from cluster import ClusterWriteError
 from config import PodSize, Step, Sweep
 from helix import ContextError, HelixCluster
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import NemoTransportError
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider, GPUExecutionProvider
 
@@ -66,6 +68,18 @@ def test_unowned_nonempty_fileset_is_never_claimed(claim: bool) -> None:
         with pytest.raises(ContextError, match="no verified owner"):
             cluster.verify_run_fileset(claim=claim)
     assert methods == ["GET", "GET"]
+
+
+def test_release_upload_transport_failure_becomes_a_cluster_write_error() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upload response lost", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http_client:
+        client = NemoClient(base_url="https://platform.test", workspace="stress-example", http_client=http_client)
+        cluster = HelixCluster(client, "stress-example", "stress-example", "example")
+        with pytest.raises(ClusterWriteError, match="barrier/gate/release") as failure:
+            cluster.write_file("barrier/gate/release", b"release\n")
+    assert isinstance(failure.value.__cause__, NemoTransportError)
 
 
 class _Files:

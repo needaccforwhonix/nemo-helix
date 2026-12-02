@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from cluster import ClusterWriteError, JobView
 from config import PodSize, Step, Sweep
 from controller import _release_barrier, _wait, clean_results, execute_steps, selected_steps
 from helix import ContextError
+from job_profile import ProfileFacts
 from records import cohort_path, marker_path, read_json, record_path, write_json
 
 PODS = {
@@ -129,6 +131,7 @@ def _run(
     budget: int = 100,
     image: str | None = None,
     force: bool = False,
+    profile: ProfileFacts | None = None,
 ) -> int:
     clock = Clock()
     return execute_steps(
@@ -145,6 +148,7 @@ def _run(
         sleep=lambda seconds: cluster.sleep(seconds, clock),
         poll_seconds=2,
         image=image,
+        profile=profile,
     )
 
 
@@ -221,13 +225,52 @@ def test_rerun_keeps_jobs_from_longer_step_id(tmp_path: Path) -> None:
 def test_changed_image_or_worker_selects_a_completed_step_again(tmp_path: Path) -> None:
     step = Step("files", "hammer", 1, 2, "files", 1.0)
     sweep = _sweep(step)
-    inputs = {**step.measurement(), **PODS["hammer"].measurement(), "image": "original", "worker_digest": "abc"}
+    inputs = {
+        **step.measurement(),
+        **PODS["hammer"].measurement(),
+        "image": "original",
+        "worker_digest": "abc",
+        "payload_bytes": "8",
+    }
     write_json(marker_path(tmp_path, step.id), inputs)
     assert not selected_steps(sweep, tmp_path, None, image="original", worker_digest="abc")
     assert selected_steps(sweep, tmp_path, None, image="updated", worker_digest="abc") == [(step, False)]
     assert selected_steps(sweep, tmp_path, None, image="original", worker_digest="xyz") == [(step, False)]
     write_json(marker_path(tmp_path, step.id), {**inputs, "cpu_request": "250m"})
     assert selected_steps(sweep, tmp_path, None, image="original", worker_digest="abc") == [(step, False)]
+
+
+def test_completion_marker_matches_profile_and_files_payload(tmp_path: Path) -> None:
+    step = Step("files", "hammer", 1, 2, "files", 1.0)
+    sweep = _sweep(step)
+    profile = ProfileFacts("default", "cpu", "docker", "image", 50, 50)
+    assert _run(tmp_path, sweep, FakeCluster(), None, image="image", profile=profile) == 0
+    assert not selected_steps(sweep, tmp_path, None, image="image", profile=profile)
+    for changed in (
+        replace(profile, backend="kubernetes_job"),
+        replace(profile, name="other"),
+        replace(profile, provider="gpu"),
+    ):
+        assert selected_steps(sweep, tmp_path, None, image="image", profile=changed) == [(step, False)]
+    assert selected_steps(replace(sweep, payload_bytes=16), tmp_path, None, image="image", profile=profile) == [
+        (step, False)
+    ]
+
+
+def test_wait_gives_jobs_from_another_clock_a_bounded_budget(tmp_path: Path) -> None:
+    clock = Clock()
+    step = _exit("exit", 1)
+    name = "stress-exit-1"
+    cluster = FakeCluster()
+    cluster.jobs_state[name] = "active"
+    write_json(record_path(tmp_path, step.id, name), {"submitted_at": 100000, "clock_id": "previous-clock"})
+
+    def bounded_sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        assert clock.now <= 4
+
+    assert not _wait(tmp_path, step, "stress-exit-", [name], clock, bounded_sleep, 1, 4, {"space": cluster})
+    assert clock.now == 4
 
 
 def test_resume_recovers_unrecorded_jobs_in_both_workspaces(tmp_path: Path) -> None:
@@ -571,6 +614,36 @@ def test_partial_barrier_release_cancels_waiters_and_replaces_the_attempt(tmp_pa
     assert read_json(cohort_path(tmp_path, step.id))["barrier"] == 2
 
 
+@pytest.mark.parametrize("clock_changed", [False, True])
+def test_barrier_recovers_after_delete_without_an_acknowledgment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock_changed: bool
+) -> None:
+    class InterruptedDelete(FakeCluster):
+        def delete(self, name: str) -> None:
+            super().delete(name)
+            raise OSError("controller stopped after deleting the job")
+
+    step = Step("gate", "barrier", 1, None, None, None, timeout_seconds=10)
+    sweep = _sweep(step)
+    cluster = InterruptedDelete()
+    cluster.ready_on_create = cluster.exit_on_release = True
+    with pytest.raises(OSError, match="after deleting"):
+        _run(tmp_path, sweep, cluster, None)
+    record = record_path(tmp_path, step.id, "stress-gate-1")
+    assert read_json(record)["deletion_pending"] is True
+    assert not cluster.jobs_state
+    if clock_changed:
+        monkeypatch.setattr("controller._CLOCK_ID", "new-clock")
+    assert _run(tmp_path, sweep, cluster, None) == 0
+    saved = read_json(record)
+    assert "deletion_pending" not in saved
+    assert "deleted_at" not in saved
+    assert saved["delete_observed_at"] == 0
+    cohort = read_json(cohort_path(tmp_path, step.id))
+    assert cohort["finalized_time_inferred"] is True
+    assert cohort["release_to_finalized_seconds"] == (None if clock_changed else 0)
+
+
 def test_barrier_poll_keeps_the_first_terminal_timestamp_and_rejects_late_readiness(tmp_path: Path) -> None:
     step = Step("gate", "barrier", 1, None, None, None, timeout_seconds=5)
     cluster = FakeCluster()
@@ -679,7 +752,7 @@ def test_terminal_time_uses_each_workspaces_listing_time(tmp_path: Path) -> None
     assert read_json(record_path(tmp_path, step.id, "stress-exit-2"))["terminal_seen_at"] == 5
 
 
-@pytest.mark.parametrize("ready_at", [9, 10])
+@pytest.mark.parametrize("ready_at", [4, 9, 10])
 def test_active_barrier_has_to_finish_release_upload_before_deadline(tmp_path: Path, ready_at: int) -> None:
     clock = Clock()
 
@@ -709,7 +782,12 @@ def test_active_barrier_has_to_finish_release_upload_before_deadline(tmp_path: P
             poll_seconds=1,
         )
 
-    if ready_at == 9:
+    if ready_at == 4:
+        result = release()
+        assert result["released"] is True
+        assert result["ready_seconds"] == 4
+        assert clock.now == 7
+    elif ready_at == 9:
         with pytest.raises(ClusterWriteError, match="upload finished after the deadline"):
             release()
     else:

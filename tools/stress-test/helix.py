@@ -15,7 +15,7 @@ from config import PodSize
 from job_profile import ProfileCandidate, ProfileFacts, choose_profile
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.config.config import ConfigParams, get_context
-from nemo_helix_plugin.client.errors import NemoHTTPError
+from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.client.oidc import discover_nhx_config
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
@@ -131,7 +131,7 @@ class HelixCluster:
     def write_file(self, path: str, data: bytes) -> None:
         try:
             self._files.upload_file(workspace=self.workspace, name=self.fileset, path=path, content=data).data()
-        except NemoHTTPError as exc:
+        except (NemoHTTPError, NemoTransportError) as exc:
             raise ClusterWriteError(path) from exc
 
     def remove_prefix(self, prefix: str) -> None:

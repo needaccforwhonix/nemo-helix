@@ -21,7 +21,7 @@ The sweep grows the count through 1, 10, 25, 50, 100, and 500, all in one worksp
 
 Barrier jobs download the worker, write a ready file under `barrier/<step>/<attempt>/ready/<job>`, and wait. The controller writes a release file under the same attempt in each workspace fileset once every job is ready and the deadline is still open. A job that reads the release before its deadline writes `barrier` and exits 0. A job that reaches its deadline first writes `timeout` and exits 1. If a release reaches only some workspaces, the controller cancels the jobs still running and the next run drains that attempt before starting a fresh cohort.
 
-This measures whether a cohort can be active together, and how long a synchronized exit takes after the release.
+Release means every job announced readiness and the controller had sampled no terminal status. The controller polls workspaces in sequence, so release does not establish that all jobs were active at the same instant.
 
 - Ready is how many jobs wrote a ready file before the timeout.
 - Peak running is the largest number of these jobs the controller saw in the active status while it waited for ready files.
@@ -65,11 +65,13 @@ uv run python tools/stress-test/main.py report --context local --job-profile cpu
 
 `list` prints every sweep file in this directory and the steps in each file. It does not contact the platform. `list --config path/to/sweep.yaml` prints one file.
 
-`run` without `--step` skips a step when the completion marker matches its settings, resolved task image, and worker digest for worker-based steps. Older markers without execution inputs cause one rerun. `--step` replaces one configured step, and `--force` reruns the sweep. `--workspaces` overrides every step's workspace count. A single workspace is named `stressr-<run_key>`. Numbered workspaces use `stressw-<run_key>-1`, `stressw-<run_key>-2`, and so on. Recovery and cleanup also consult the bundle for workspace names used by earlier attempts.
+`run` without `--step` skips a step when the completion marker matches its settings, resolved task image and execution profile, and worker digest for worker-based steps. Files steps also match the payload size. Older markers without execution inputs cause one rerun. `--step` replaces one configured step, and `--force` reruns the sweep. `--workspaces` overrides every step's workspace count. A single workspace is named `stressr-<run_key>`. Numbered workspaces use `stressw-<run_key>-1`, `stressw-<run_key>-2`, and so on. Recovery and cleanup also consult the bundle for workspace names used by earlier attempts.
 
-`run` writes a short progress log to stderr. It names the steps it will run, then each step logs `preparing step N/M <id> ...`, `submitting <count> job(s)`, `started <job>`, `waiting for <count> job(s)`, `stopped <job>` or `error <job>: <reason>`, and a one-line step summary. `report: <path>` is logged when the report is written. `--debug` adds each HTTP request, each status change, and the log tail. Those lines stay in the job record either way.
+`run` writes progress and the report path to stderr. With `--debug`, stderr also includes HTTP request logs, status changes, and any log tail collected during diagnosis. Capture stderr to retain the HTTP trace. The job record saves sampled statuses and any collected diagnostic tail.
 
 The controller writes the completion marker after the jobs are terminal and deleted and a follow-up listing is empty. It retries a failed marker upload on resume using the saved measurements. Hammer jobs copy a `service-stress` result when the platform has one. A missing result stays in the report. A failed download leaves the job available for a retry. If jobs are still listed when the wait ends, `run` stops before later steps.
+
+On controller restart, recovered jobs get a fresh wait budget. Reports omit intervals that would require comparing timestamps from different controller invocations.
 
 `run` writes and publishes the report when the step or sweep stops. `report` rebuilds it from the local records and the saved step settings, including workspace overrides, then copies it to the run fileset.
 

@@ -275,7 +275,52 @@ def test_operation_rates_share_one_table(tmp_path: Path) -> None:
     assert "### files-01 latency" not in markdown
     assert "| Step | file_upload | file_download |" in markdown
     assert "| files-01 | 0.200 | 0.100 |" in markdown
-    assert "| files-10 | 0.400 |  |" in markdown
+    assert "| files-10 | 0.400 | 0.000 |" in markdown
+
+
+def test_invalid_windows_and_nonfinite_rates_do_not_publish_bogus_measurements(tmp_path: Path) -> None:
+    steps = tuple(Step(name, "hammer", 1, 10, "files", 1.0) for name in ("valid", "nonfinite", "null"))
+    run_dir = tmp_path / "runs"
+    for step in steps:
+        _write_hammer(run_dir, step, ["file_upload"], 10)
+    nonfinite = run_dir / "steps" / "nonfinite" / "stress-nonfinite-1.jsonl"
+    nonfinite.write_text(nonfinite.read_text().replace('"achieved_rate": 0.3', '"achieved_rate": 1e309'))
+    missing = run_dir / "steps" / "null" / "stress-null-1.jsonl"
+    missing.write_text(missing.read_text().replace('"ended_at": 10', '"ended_at": 10, "measurement_seconds": null'))
+    output = tmp_path / "output"
+    write_report(Sweep("stress", 8, PODS, steps), run_dir, output)
+    markdown = (output / "report.md").read_text()
+    assert "| valid | 0.100 |" in markdown
+    assert "| nonfinite | 0.100 |" in markdown
+    assert "| null |  |" in markdown
+    assert "| valid | 1 | completed=1 | 0 | 0 | no | 0.500 | 0.300 ops/s |" in markdown
+    for name in ("nonfinite", "null"):
+        assert f"| {name} | 1 | completed=1 | 0 | 0 | yes | 0.500 |  |" in markdown
+
+
+def test_shell_rate_uses_create_start_and_omits_cross_clock_results(tmp_path: Path) -> None:
+    steps = tuple(Step(name, "exit", 1, None, None, None) for name in ("same-clock", "clock-reset"))
+    run_dir = tmp_path / "runs"
+    for step in steps:
+        name = f"stress-{step.id}-1"
+        write_json(
+            run_dir / "steps" / step.id / f"{name}.record.json",
+            {
+                "job_name": name,
+                "submit": "accepted",
+                "status_history": ["completed"],
+                "clock_id": "old",
+                "terminal_clock_id": "old" if step.id == "same-clock" else "new",
+                "submit_started_at": 0,
+                "submitted_at": 4,
+                "terminal_seen_at": 5,
+            },
+        )
+    output = tmp_path / "output"
+    write_report(Sweep("stress", 8, PODS, steps), run_dir, output)
+    markdown = (output / "report.md").read_text()
+    assert "| same-clock | 1 | completed=1 | 0 | 0.200 jobs/s |" in markdown
+    assert "| clock-reset | 1 | completed=1 | 0 |  |" in markdown
 
 
 def test_operation_means_include_zero_calls_and_skip_unmeasured_jobs(tmp_path: Path) -> None:

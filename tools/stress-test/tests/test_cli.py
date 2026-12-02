@@ -26,6 +26,33 @@ def test_list_prints_sweeps_and_steps() -> None:
     assert "auth-25" in result.stdout
 
 
+def test_list_reports_the_path_of_invalid_yaml(tmp_path: Path) -> None:
+    config = tmp_path / "broken.yaml"
+    config.write_text("steps: [")
+    result = runner.invoke(app, ["list", "--config", str(config)])
+    assert result.exit_code == 1
+    assert f"invalid YAML in {config}" in result.stderr
+
+
+def test_workspace_override_rejects_invalid_names_before_opening_the_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "override.yaml"
+    config.write_text(
+        f"run_key: {'a' * 47}\npayload_bytes: 8\n"
+        "pods:\n  exit: {cpu_request: 100m, memory_request: 256Mi, cpu_limit: 500m, memory_limit: 512Mi}\n"
+        "steps:\n  - {id: a, kind: exit, count: 1}\n"
+    )
+
+    def unexpected_open(*args: object) -> None:
+        pytest.fail("an invalid override opened a workspace")
+
+    monkeypatch.setattr("main._open_workspace", unexpected_open)
+    result = runner.invoke(app, ["run", "--context", "local", "--config", str(config), "--workspaces", "10"])
+    assert result.exit_code == 1
+    assert "52 characters; the maximum is 51" in result.stderr
+
+
 def test_naked_run_prints_help() -> None:
     result = runner.invoke(app, ["run"])
     assert result.exit_code != 0

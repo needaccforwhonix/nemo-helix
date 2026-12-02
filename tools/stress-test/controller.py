@@ -16,8 +16,10 @@ from uuid import UUID, uuid4
 from bundle import WORKER_PATH, barrier_exit_path, barrier_ready_path, barrier_release_path, job_environment
 from cluster import Cluster, ClusterWriteError, JobView
 from config import Step, Sweep, _step_line
+from job_profile import ProfileFacts
 from names import job_name, matches_step, run_prefix, step_prefix, workspace_names
 from records import (
+    EXECUTION_FIELDS,
     attempt_workspaces,
     cohort_path,
     execution_inputs,
@@ -34,6 +36,7 @@ from records import (
 
 TERMINAL = frozenset({"completed", "error", "cancelled"})
 POLL_SECONDS = 2.0
+_CLOCK_ID = uuid4().hex
 log = logging.getLogger("stress")
 
 
@@ -45,6 +48,7 @@ def selected_steps(
     force: bool = False,
     image: str | None = None,
     worker_digest: str = "",
+    profile: ProfileFacts | None = None,
 ) -> list[tuple[Step, bool]]:
     """Steps to execute. ``--step`` replaces that step; a bare run skips finished steps."""
     if only is not None:
@@ -54,9 +58,7 @@ def selected_steps(
     return [
         (step, False)
         for step in sweep.steps
-        if not marker_matches(
-            run_dir, step, inputs=execution_inputs(step, image, worker_digest, sweep.pods.get(step.kind))
-        )
+        if not marker_matches(run_dir, step, inputs=execution_inputs(sweep, step, image, worker_digest, profile))
     ]
 
 
@@ -76,6 +78,7 @@ def execute_steps(
     poll_seconds: float = POLL_SECONDS,
     image: str | None = None,
     worker_digest: str = "",
+    profile: ProfileFacts | None = None,
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
@@ -102,6 +105,7 @@ def execute_steps(
             poll_seconds=poll_seconds,
             image=image,
             worker_digest=worker_digest,
+            profile=profile,
             clusters=clusters,
             workspaces=workspaces,
             workspace_clusters=workspace_clusters,
@@ -154,6 +158,7 @@ def execute_step(
     poll_seconds: float,
     image: str | None = None,
     worker_digest: str = "",
+    profile: ProfileFacts | None = None,
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
@@ -161,6 +166,7 @@ def execute_step(
     """Finalize leftovers, submit the configured count once, then require an empty list."""
     owners = _owners(sweep, step, cluster, fileset, clusters, workspaces, workspace_clusters)
     spaces = list(owners)
+    assignments = _assignments(sweep, step, spaces)
     previous_spaces = attempt_workspaces(run_dir, sweep.run_key, step)
     reconcile = dict(owners)
     for name in previous_spaces:
@@ -174,7 +180,7 @@ def execute_step(
     budget = float(ttl_before + ttl_active)
     workspace_count = len(spaces)
     pod = sweep.pods[step.kind]
-    inputs = execution_inputs(step, image, worker_digest, pod)
+    inputs = execution_inputs(sweep, step, image, worker_digest, profile)
     directory = step_dir(run_dir, step.id)
     measurement_file = directory / "measurement.json"
     pending = directory / "pending-complete.json"
@@ -221,7 +227,7 @@ def execute_step(
         and _all_finalized(run_dir, sweep, step, workspace_count)
         and (step.kind != "barrier" or release_file.is_file() or cohort_path(run_dir, step.id).is_file())
     ):
-        return _finish_step(run_dir, step, owners)
+        return _finish_step(run_dir, step, owners, clock)
     _wipe_all(run_dir, step.id, list(reconcile.values()))
     measurement = {
         **step.measurement(),
@@ -251,6 +257,7 @@ def execute_step(
         image,
         worker_digest,
         barrier_scope,
+        assignments,
     ):
         return False
     submit_seconds = clock() - submitted_at
@@ -260,7 +267,7 @@ def execute_step(
                 run_dir,
                 step,
                 barrier_scope,
-                _assignments(sweep, step, spaces),
+                assignments,
                 owners,
                 prefix=prefix,
                 started=submitted_at,
@@ -280,23 +287,24 @@ def execute_step(
         release["submit_seconds"] = submit_seconds
         if release.get("released") is True:
             release["released_at"] = clock()
+            release["clock_id"] = _CLOCK_ID
             total_jobs = step.count * workspace_count
             log.info("waiting for %d job(s) to exit after the barrier in %s", total_jobs, step.id)
         write_json(release_file, release)
-    expected = _expected_names(sweep, step, workspace_count)
+    expected = [name for name, _space in assignments]
     if not _finalize(
         run_dir, step, prefix, expected, clock, sleep, poll_seconds, budget, owners=owners, barrier_scope=barrier_scope
     ):
         return False
     if _step_jobs(owners, prefix, clock) or not _all_finalized(run_dir, sweep, step, workspace_count):
         return False
-    return _finish_step(run_dir, step, owners)
+    return _finish_step(run_dir, step, owners, clock)
 
 
-def _finish_step(run_dir: Path, step: Step, owners: dict[str, Cluster]) -> bool:
+def _finish_step(run_dir: Path, step: Step, owners: dict[str, Cluster], clock: Callable[[], float]) -> bool:
     if step.kind == "barrier" and not cohort_path(run_dir, step.id).is_file():
         release = read_json(step_dir(run_dir, step.id) / "barrier-release.json")
-        _store_cohort(run_dir, step, list(owners), release)
+        _store_cohort(run_dir, step, list(owners), release, clock)
     return _commit_marker(run_dir, step, list(owners.values()), len(owners))
 
 
@@ -424,7 +432,7 @@ def _owners(
     return {fileset: cluster}
 
 
-def _record(run_dir: Path, step_id: str, name: str, clock: Callable[[], float]) -> dict[str, object]:
+def _record(run_dir: Path, step_id: str, name: str) -> dict[str, object]:
     path = record_path(run_dir, step_id, name)
     if path.is_file():
         return read_json(path)
@@ -436,7 +444,6 @@ def _record(run_dir: Path, step_id: str, name: str, clock: Callable[[], float]) 
         "result_registered": False,
         "download_succeeded": False,
         "fileset_copy_succeeded": False,
-        "submitted_at": clock(),
     }
     write_json(path, payload)
     return payload
@@ -448,7 +455,7 @@ def _save(run_dir: Path, step_id: str, name: str, payload: dict[str, object]) ->
 
 def _submitted_at(payload: dict[str, object], fallback: float) -> float:
     value = payload.get("submitted_at")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if payload.get("clock_id") == _CLOCK_ID and isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     return fallback
 
@@ -459,6 +466,12 @@ def _terminal_seen_at(payload: dict[str, object], fallback: float) -> float:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     return fallback
+
+
+def _observe_terminal(payload: dict[str, object], observed_at: float) -> None:
+    if "terminal_seen_at" not in payload:
+        payload["terminal_seen_at"] = observed_at
+        payload["terminal_clock_id"] = _CLOCK_ID
 
 
 def _note(payload: dict[str, object], status: str) -> None:
@@ -488,18 +501,19 @@ def _wait(
     budget: float,
     owners: dict[str, Cluster],
 ) -> bool:
+    started = clock()
     while True:
         live = _step_jobs(owners, prefix, clock)
         pending = False
         now = clock()
         for name in names:
-            payload = _record(run_dir, step.id, name, clock)
+            payload = _record(run_dir, step.id, name)
             listed = live.get(name)
             if listed is None:
                 seen_terminal = any(status in TERMINAL for status in _history(payload))
                 if not seen_terminal:
                     pending = True
-                    if now >= _submitted_at(payload, now) + budget:
+                    if now >= _submitted_at(payload, started) + budget:
                         log.error("error %s: not listed within %.0fs", name, budget)
                         return False
                 continue
@@ -508,12 +522,12 @@ def _wait(
             payload["workspace"] = workspace
             _note(payload, job.status)
             if job.status in TERMINAL:
-                payload.setdefault("terminal_seen_at", observed_at)
+                _observe_terminal(payload, observed_at)
             if payload != previous:
                 _save(run_dir, step.id, name, payload)
             if job.status not in TERMINAL:
                 pending = True
-                if now >= _submitted_at(payload, now) + budget:
+                if now >= _submitted_at(payload, started) + budget:
                     log.error("error %s: still %s after %.0fs", name, job.status, budget)
                     return False
         if not pending:
@@ -538,7 +552,7 @@ def _finalize(
         return False
     live = _step_jobs(owners, prefix, clock)
     for name in names:
-        payload = _record(run_dir, step.id, name, clock)
+        payload = _record(run_dir, step.id, name)
         listed = live.get(name)
         if listed is None:
             continue
@@ -548,10 +562,14 @@ def _finalize(
         shell = step.kind in {"exit", "idle"}
         if step.kind == "barrier":
             _record_barrier_exit(payload, owner, barrier_scope, name, job, clock)
+            if job.status in TERMINAL:
+                payload["deletion_pending"] = True
             _save(run_dir, step.id, name, payload)
             if job.status in TERMINAL:
                 owner.delete(name)
                 payload["deleted_at"] = clock()
+                payload["delete_clock_id"] = _CLOCK_ID
+                payload.pop("deletion_pending")
                 _save(run_dir, step.id, name, payload)
             continue
         body = owner.read_result(name) if not shell and job.status in TERMINAL else None
@@ -616,12 +634,12 @@ def _submit(
     image: str | None,
     worker_digest: str,
     barrier_scope: str,
+    assignments: list[tuple[str, str]],
 ) -> bool:
     pod = sweep.pods[step.kind]
     prefix = step_prefix(sweep.run_key, step.id)
     accepted: list[str] = []
     budget = float(ttl_before + ttl_active)
-    assignments = _assignments(sweep, step, list(owners))
     target = f" on {provider}/{profile_name}"
     across = f" across {len(owners)} workspaces" if len(owners) > 1 else ""
     log.info("submitting %d job(s) for %s%s%s", len(assignments), step.id, target, across)
@@ -630,6 +648,7 @@ def _submit(
         if step.kind == "barrier":
             environment["STRESS_BARRIER_SCOPE"] = barrier_scope
         owner = owners[space]
+        submit_started_at = clock()
         ok = owner.create_job(name, environment, pod, profile_name, provider, image)
         payload: dict[str, object] = {
             "job_name": name,
@@ -641,6 +660,8 @@ def _submit(
             "download_succeeded": False,
             "fileset_copy_succeeded": False,
             "submitted_at": clock(),
+            "submit_started_at": submit_started_at,
+            "clock_id": _CLOCK_ID,
         }
         _save(run_dir, step.id, name, payload)
         if ok and len(owners) == 1:
@@ -677,8 +698,7 @@ def _commit_marker(run_dir: Path, step: Step, clusters: list[Cluster], workspace
     body = dict(step.measurement())
     body["workspaces"] = workspaces
     measured = recorded_measurement(run_dir, step.id)
-    fields = ("image", "worker_digest", "workspace_names", "cpu_request", "memory_request", "cpu_limit", "memory_limit")
-    body.update({key: measured[key] for key in fields if key in measured})
+    body.update({key: measured[key] for key in EXECUTION_FIELDS if key in measured})
     encoded = json.dumps(body, indent=2, sort_keys=True).encode() + b"\n"
     pending = step_dir(run_dir, step.id) / "pending-complete.json"
     write_json(pending, body)
@@ -758,9 +778,9 @@ def _release_barrier(
             for name, status in live.items():
                 if status in TERMINAL and name not in terminal_names:
                     terminal_names.add(name)
-                    payload = _record(run_dir, step.id, name, clock)
+                    payload = _record(run_dir, step.id, name)
                     _note(payload, status)
-                    payload.setdefault("terminal_seen_at", observed_at)
+                    _observe_terminal(payload, observed_at)
                     _save(run_dir, step.id, name, payload)
             active = sum(1 for name in names if live.get(name) == "active")
             peak_by_space[space] = max(peak_by_space[space], active)
@@ -789,7 +809,7 @@ def _release_barrier(
         sleep(poll_seconds)
     return {
         "ready_count": ready_total,
-        "ready_seconds": clock() - started,
+        "ready_seconds": now - started,
         "released": released,
         "peak_active": peak,
         "ready_by_workspace": ready_by_space,
@@ -802,6 +822,7 @@ def _store_cohort(
     step: Step,
     spaces: list[str],
     release: dict[str, object],
+    clock: Callable[[], float],
 ) -> None:
     ready_by = release.get("ready_by_workspace")
     peak_by = release.get("peak_by_workspace")
@@ -821,6 +842,8 @@ def _store_cohort(
         }
     directory = step_dir(run_dir, step.id)
     deleted_at: list[float] = []
+    inferred = False
+    absence_seen_at = clock()
     if directory.is_dir():
         for path in directory.glob("*.record.json"):
             payload = read_json(path)
@@ -829,8 +852,18 @@ def _store_cohort(
                 continue
             bucket = by_workspace[space]
             bucket["accepted"] += 1
-            deleted = payload.get("deleted_at")
-            if isinstance(deleted, (int, float)) and not isinstance(deleted, bool):
+            if payload.pop("deletion_pending", False) is True:
+                payload["delete_observed_at"] = absence_seen_at
+                payload["delete_clock_id"] = _CLOCK_ID
+                write_json(path, payload)
+            observed = payload.get("delete_observed_at")
+            deleted = payload.get("deleted_at", observed)
+            inferred = inferred or observed is not None
+            if (
+                payload.get("delete_clock_id") == release.get("clock_id")
+                and isinstance(deleted, (int, float))
+                and not isinstance(deleted, bool)
+            ):
                 deleted_at.append(float(deleted))
             reason = payload.get("exit_reason")
             if reason == "barrier":
@@ -857,6 +890,7 @@ def _store_cohort(
             if finalized_at is not None and isinstance(released_at, (int, float)) and released_at <= finalized_at
             else None
         ),
+        "finalized_time_inferred": inferred,
         "barrier": barrier,
         "timeout": timeout,
         "unknown": unknown,

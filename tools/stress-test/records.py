@@ -10,7 +10,8 @@ from os import replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from config import PodSize, Step, restore_step
+from config import Step, Sweep, restore_step
+from job_profile import ProfileFacts
 from names import is_run_workspace, legacy_workspace_names, workspace_names
 
 MEASUREMENT_FIELDS = (
@@ -21,6 +22,19 @@ MEASUREMENT_FIELDS = (
     "rate_per_second",
     "timeout_seconds",
     "workspaces",
+)
+EXECUTION_FIELDS = (
+    "image",
+    "worker_digest",
+    "workspace_names",
+    "cpu_request",
+    "memory_request",
+    "cpu_limit",
+    "memory_limit",
+    "profile_name",
+    "profile_provider",
+    "profile_backend",
+    "payload_bytes",
 )
 
 
@@ -81,14 +95,21 @@ def measurement_matches(
     )
 
 
-def execution_inputs(step: Step, image: str | None, worker_digest: str, pod: PodSize | None) -> dict[str, str]:
+def execution_inputs(
+    sweep: Sweep, step: Step, image: str | None, worker_digest: str, profile: ProfileFacts | None
+) -> dict[str, str]:
     if image is None:
         return {}
-    return {
+    inputs = {
         "image": image,
         "worker_digest": worker_digest if step.kind in {"barrier", "hammer"} else "",
-        **(pod.measurement() if pod is not None else {}),
+        **sweep.pods[step.kind].measurement(),
     }
+    if profile is not None:
+        inputs.update(profile_name=profile.name, profile_provider=profile.provider, profile_backend=profile.backend)
+    if step.service == "files":
+        inputs["payload_bytes"] = str(sweep.payload_bytes)
+    return inputs
 
 
 def _marker_value(stored: dict[str, object], field: str) -> object:

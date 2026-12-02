@@ -16,7 +16,17 @@ from typing import NoReturn, Protocol
 import typer
 from bundle import build_zip, digest
 from cluster import ClusterWriteError
-from config import ConfigError, Step, Sweep, format_catalog, load_sweep, override_run_key, select_step, sweep_files
+from config import (
+    ConfigError,
+    Step,
+    Sweep,
+    check_job_names,
+    format_catalog,
+    load_sweep,
+    override_run_key,
+    select_step,
+    sweep_files,
+)
 from controller import TERMINAL, clean_jobs, clean_results, execute_steps, run_job_prefix, selected_steps, step_summary
 from helix import ContextError, HelixCluster, open_cluster
 from job_profile import ProfileError, ProfileFacts, runnable_steps, validate_profile
@@ -158,6 +168,9 @@ def run(
         image_name = _optional_image(image) or sweep.image
         if workspaces is not None:
             sweep = _override_workspaces(sweep, _workspace_count(workspaces))
+        candidates = (sweep.step(step),) if step is not None else sweep.steps
+        for candidate in candidates:
+            check_job_names(sweep.run_key, candidate)
     except (ConfigError, NameError, ContextError, ProfileError) as exc:
         _fail(exc)
     run_dir, _output = _dirs(sweep.run_key)
@@ -170,10 +183,11 @@ def run(
             raise ProfileError(
                 "the sweep has no image and the profile has no default task image; set image in the sweep or pass --image"
             )
-        candidates = (sweep.step(step),) if step is not None else sweep.steps
         payload = build_zip(TOOL / "worker") if any(item.kind in {"hammer", "barrier"} for item in candidates) else b""
         worker_digest = digest(payload) if payload else ""
-        chosen = selected_steps(sweep, run_dir, step, force=force, image=effective_image, worker_digest=worker_digest)
+        chosen = selected_steps(
+            sweep, run_dir, step, force=force, image=effective_image, worker_digest=worker_digest, profile=facts
+        )
         if not chosen:
             print(f"every step in {sweep.run_key} is already complete; use --force or --step to rerun", file=sys.stderr)
             if run_dir.is_dir():
@@ -228,6 +242,7 @@ def run(
                 sleep=time.sleep,
                 image=effective_image,
                 worker_digest=worker_digest,
+                profile=facts,
                 workspace_clusters=opened,
             )
     except (ContextError, ClusterWriteError, NemoClientError, OSError) as exc:

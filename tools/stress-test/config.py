@@ -182,6 +182,8 @@ def load_sweep(path: Path) -> Sweep:
         return _load_sweep(path)
     except NameError as exc:
         raise ConfigError(str(exc)) from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"invalid YAML in {path}: {exc}") from exc
 
 
 def _load_sweep(path: Path) -> Sweep:
@@ -204,7 +206,7 @@ def _load_sweep(path: Path) -> Sweep:
     for step in steps:
         if step.kind not in pods:
             raise ConfigError(f"{step.id} requires pods.{step.kind}")
-        _check_job_names(run_key, step)
+        check_job_names(run_key, step)
     return Sweep(run_key=run_key, payload_bytes=payload_bytes, pods=pods, steps=steps, image=image)
 
 
@@ -215,7 +217,7 @@ def override_run_key(sweep: Sweep, run_key: str | None) -> Sweep:
     check_token(run_key, "run key")
     resource_name(run_key)
     for step in sweep.steps:
-        _check_job_names(run_key, step)
+        check_job_names(run_key, step)
     return Sweep(
         run_key=run_key, payload_bytes=sweep.payload_bytes, pods=sweep.pods, steps=sweep.steps, image=sweep.image
     )
@@ -258,7 +260,7 @@ def _step_line(step: Step) -> str:
     return " ".join(parts)
 
 
-def _check_job_names(run_key: str, step: Step) -> None:
+def check_job_names(run_key: str, step: Step) -> None:
     total = step.count * step.workspaces
     job_name(run_key, step.id, 1, total)
     job_name(run_key, step.id, total, total)

@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import html
 import json
+import math
+from dataclasses import dataclass
 from pathlib import Path
+from statistics import mean
 
 from config import Step, Sweep
 from records import cohort_path, history_path, measured_step, read_json, recorded_measurement, step_dir
@@ -242,7 +245,8 @@ def _about(group: str) -> str:
     if group == "barrier":
         return (
             "Barrier jobs download the worker zip, write a ready file, and wait. "
-            "When every job has written ready, the controller writes a release file into each workspace fileset. "
+            "The controller releases when every job has written ready and no terminal status was sampled. "
+            "Workspace polls are sequential, so this does not establish simultaneous activity. "
             "Barrier means the release file was seen and the job exited 0. "
             "Timeout means the job reached its timeout first and exited 1."
         )
@@ -294,7 +298,8 @@ def _metrics(group: str) -> list[str]:
             "Ready time is the seconds from the start of submit until every job was ready, or until the timeout. "
             "It includes the submit time.",
             "Release to finalized is the seconds from the release write until every job was terminal and deleted. "
-            "The cell says `not released` when some jobs never became ready, so the controller did not write the release.",
+            "A recovered duration labeled `at most` uses the first confirmed absence after a pending deletion. "
+            "The cell says `unavailable` when a comparable deletion time is missing.",
             "Barrier counts jobs that saw the release and exited 0.",
             "Timeout counts jobs that exited 1 because the timeout elapsed.",
             "Unknown counts accepted jobs that recorded neither reason.",
@@ -310,7 +315,7 @@ def _metrics(group: str) -> list[str]:
             "Terminal counts the last status reported for each accepted job.",
             "Scheduling counts creates the platform refused, plus accepted jobs that reached error without becoming active.",
             "Missing counts accepted jobs whose service-stress result was not copied.",
-            "Partial is yes when any job is missing that result or its operation log.",
+            "Partial is yes when any job has a missing result, missing log, or unusable measurement.",
             "Zip fetch is the mean seconds the bootstrap spent downloading the worker zip.",
             "Throughput is the mean operation rate the workers reported, in operations per second.",
             "The operation table lists the mean calls per second for each operation. Each row is one step.",
@@ -340,7 +345,7 @@ def _row(group: str, run_dir: Path, step: Step, varying: list[str], inputs: dict
 def _operation_table(run_dir: Path, steps: list[Step]) -> list[str]:
     rates = [(_step_rates(run_dir, step)) for step in steps]
     columns: list[str] = []
-    for row in rates:
+    for row, _measured in rates:
         for name in row:
             if name not in columns:
                 columns.append(name)
@@ -348,22 +353,24 @@ def _operation_table(run_dir: Path, steps: list[Step]) -> list[str]:
         return []
     lines = [
         "",
-        "Each cell is the mean calls of that operation per second across the jobs in the step.",
+        "Each cell is the mean calls of that operation per second across measured jobs. "
+        "A blank cell means the step had no usable measurement window.",
         "",
         "| Step | " + " | ".join(columns) + " |",
         "| " + " | ".join("---" for _column in ("Step", *columns)) + " |",
     ]
-    for step, row in zip(steps, rates, strict=True):
-        cells = [step.id, *(row.get(column, "") for column in columns)]
+    for step, (row, measured) in zip(steps, rates, strict=True):
+        cells = [step.id, *(row.get(column, "0.000" if measured else "") for column in columns)]
         lines.append("| " + " | ".join(cells) + " |")
     return lines
 
 
-def _step_rates(run_dir: Path, step: Step) -> dict[str, str]:
-    rates = _stats(run_dir, step)["operation_rates"]
+def _step_rates(run_dir: Path, step: Step) -> tuple[dict[str, str], bool]:
+    stats = _stats(run_dir, step)
+    rates = stats["operation_rates"]
     if not isinstance(rates, dict):
-        return {}
-    return {str(key): value for key, value in rates.items() if isinstance(value, str)}
+        return {}, False
+    return {str(key): value for key, value in rates.items() if isinstance(value, str)}, stats["measured"] is True
 
 
 def _details(group: str, run_dir: Path, step: Step) -> list[str]:
@@ -396,6 +403,8 @@ def _stats(run_dir: Path, step: Step) -> dict[str, object]:
     shell = step.kind in {"exit", "idle"}
     started_at: list[float] = []
     finished_at: list[float] = []
+    timing_clocks: set[str | None] = set()
+    comparable = True
     completed = 0
     if not directory.is_dir():
         return _empty_stats()
@@ -418,14 +427,17 @@ def _stats(run_dir: Path, step: Step) -> dict[str, object]:
             if last == "completed":
                 completed += 1
             if last in {"completed", "error", "cancelled"}:
-                start = _number(payload.get("submitted_at"))
+                start = _number(payload.get("submit_started_at", payload.get("submitted_at")))
                 end = _number(payload.get("finished_at"))
                 if end is None:
                     end = _number(payload.get("terminal_seen_at"))
-                if start is not None:
+                submission_clock = payload.get("clock_id")
+                if start is not None and end is not None and submission_clock == payload.get("terminal_clock_id"):
+                    timing_clocks.add(submission_clock if isinstance(submission_clock, str) else None)
                     started_at.append(start)
-                if end is not None:
                     finished_at.append(end)
+                else:
+                    comparable = False
             continue
         if step.kind == "barrier":
             continue
@@ -436,12 +448,18 @@ def _stats(run_dir: Path, step: Step) -> dict[str, object]:
         if not history_file.is_file():
             partial = True
             continue
-        counts, elapsed = _read_history(history_file, fetches, achieved)
+        measurement = _read_history(history_file)
+        partial = partial or measurement.partial
+        if measurement.fetch is not None:
+            fetches.append(measurement.fetch)
+        elapsed = measurement.elapsed
         if elapsed is None or elapsed <= 0:
             partial = True
             continue
+        if measurement.rate is not None:
+            achieved.append(measurement.rate)
         usable_histories += 1
-        for operation, count in counts.items():
+        for operation, count in measurement.counts.items():
             operation_totals[operation] = operation_totals.get(operation, 0.0) + count / elapsed
     return {
         "accepted": accepted,
@@ -450,7 +468,12 @@ def _stats(run_dir: Path, step: Step) -> dict[str, object]:
         "missing": missing,
         "partial": partial,
         "fetch": "" if shell else (_mean(fetches) if fetches else ""),
-        "achieved": _jobs_per_second(started_at, finished_at, completed) if shell else _ops_per_second(achieved),
+        "achieved": (
+            _jobs_per_second(started_at, finished_at, completed) if comparable and len(timing_clocks) == 1 else ""
+        )
+        if shell
+        else _ops_per_second(achieved),
+        "measured": usable_histories > 0,
         "operation_rates": {
             operation: f"{total / usable_histories:.3f}" for operation, total in operation_totals.items()
         },
@@ -466,43 +489,52 @@ def _empty_stats() -> dict[str, object]:
         "partial": False,
         "fetch": "",
         "achieved": "",
+        "measured": False,
         "operation_rates": {},
     }
 
 
-def _read_history(path: Path, fetches: list[float], achieved: list[float]) -> tuple[dict[str, int], float | None]:
-    counts: dict[str, int] = {}
-    started: float | None = None
-    ended: float | None = None
-    measured: float | None = None
+@dataclass
+class _History:
+    counts: dict[str, int]
+    elapsed: float | None = None
+    fetch: float | None = None
+    rate: float | None = None
+    partial: bool = False
+
+
+def _read_history(path: Path) -> _History:
+    measurement = _History({})
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
         try:
             payload = json.loads(line)
         except json.JSONDecodeError:
+            measurement.partial = True
             continue
         if not isinstance(payload, dict):
             continue
-        fetch = payload.get("code_fetch_seconds")
-        if isinstance(fetch, (int, float)) and not isinstance(fetch, bool):
-            fetches.append(float(fetch))
-        rate = payload.get("achieved_rate")
-        if isinstance(rate, (int, float)) and not isinstance(rate, bool):
-            achieved.append(float(rate))
         operation = payload.get("operation")
         if isinstance(operation, str):
-            counts[operation] = counts.get(operation, 0) + 1
+            measurement.counts[operation] = measurement.counts.get(operation, 0) + 1
+            continue
+        if any(
+            payload.get(key) is not None and _number(payload[key]) is None
+            for key in ("code_fetch_seconds", "achieved_rate", "started_at", "ended_at", "measurement_seconds")
+        ):
+            measurement.partial = True
+        if "code_fetch_seconds" in payload:
+            measurement.fetch = _number(payload["code_fetch_seconds"])
+        if "achieved_rate" in payload:
+            measurement.rate = _number(payload["achieved_rate"])
         start = _number(payload.get("started_at"))
         end = _number(payload.get("ended_at"))
-        if start is not None and end is not None:
-            started = start
-            ended = end
-            measured = _number(payload.get("measurement_seconds"))
-    elapsed = measured
-    if elapsed is None and started is not None and ended is not None and ended > started:
-        elapsed = ended - started
-    return counts, elapsed
+        if "measurement_seconds" in payload:
+            measurement.elapsed = _number(payload["measurement_seconds"])
+        elif start is not None and end is not None and end > start:
+            measurement.elapsed = _number(end - start)
+    return measurement
 
 
 def _barrier_results(run_dir: Path, step: Step) -> list[object]:
@@ -510,6 +542,11 @@ def _barrier_results(run_dir: Path, step: Step) -> list[object]:
     cohort = _cohort(run_dir, step)
     released = cohort.get("released")
     finalized = _seconds(cohort.get("release_to_finalized_seconds")) if released is True else "not released"
+    if released is True:
+        if not finalized:
+            finalized = "unavailable"
+        elif cohort.get("finalized_time_inferred") is True:
+            finalized = f"at most {finalized}"
     if "submit_seconds" not in cohort:
         finalized = ""
     return [
@@ -591,7 +628,7 @@ def _failures(run_dir: Path, step: Step) -> list[str]:
 def _chart_row(group: str, run_dir: Path, step: Step) -> tuple[str, float]:
     if group == "barrier":
         value = _cohort(run_dir, step).get("peak_active", 0)
-        return step.id, float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+        return step.id, _number(value) or 0
     return step.id, _leading_float(_stats(run_dir, step)["achieved"])
 
 
@@ -600,7 +637,7 @@ def _leading_float(value: object) -> float:
         return 0
     token = value.split(" ", 1)[0]
     try:
-        return float(token)
+        return _number(float(token)) or 0
     except ValueError:
         return 0
 
@@ -652,7 +689,11 @@ def _text(value: object, fallback: str) -> str:
 def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _jobs_per_second(started: list[float], finished: list[float], completed: int) -> str:
@@ -674,4 +715,4 @@ def _ops_per_second(values: list[float]) -> str:
 def _mean(values: list[float]) -> str:
     if not values:
         return ""
-    return f"{sum(values) / len(values):.3f}"
+    return f"{mean(values):.3f}"
