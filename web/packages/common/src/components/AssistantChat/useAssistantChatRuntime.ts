@@ -40,6 +40,7 @@ import {
 } from '@nemo/common/src/components/AssistantChat/messageUtils';
 import type { AssistantChatProps } from '@nemo/common/src/components/AssistantChat/types';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
+import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const imageAttachmentAdapter = new SimpleImageAttachmentAdapter();
@@ -115,7 +116,7 @@ export const useAssistantChatRuntime = ({
   const [messages, setMessages] = useState<readonly ThreadMessageLike[]>(initialMessages);
   const [isRunning, setIsRunning] = useState(false);
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const latestRun = useLatestAbortController();
   const { mutateAsync: createChatCompletion } = useChatCompletion();
 
   const setThreadMessages = useCallback((nextMessages: readonly ThreadMessageLike[]) => {
@@ -145,10 +146,8 @@ export const useAssistantChatRuntime = ({
     async (conversationMessages: readonly ThreadMessageLike[]) => {
       if (disabled) return;
 
-      abortControllerRef.current?.abort();
-      const runController = new AbortController();
-      abortControllerRef.current = runController;
-      const isCurrentRun = () => abortControllerRef.current === runController;
+      const runController = latestRun.renew();
+      const isCurrentRun = () => latestRun.isCurrent(runController);
 
       const assistantMessage = createTextMessage('assistant', '', RUNNING_STATUS);
       setThreadMessages([...conversationMessages, assistantMessage]);
@@ -315,8 +314,7 @@ export const useAssistantChatRuntime = ({
         updateAssistantMessage(assistantMessage.id!, parts, responseImages, status);
         onError?.(error instanceof Error ? error : new Error(errorMessage));
       } finally {
-        if (abortControllerRef.current === runController) {
-          abortControllerRef.current = null;
+        if (isCurrentRun()) {
           setIsRunning(false);
         }
       }
@@ -326,6 +324,7 @@ export const useAssistantChatRuntime = ({
       createChatCompletion,
       describeError,
       disabled,
+      latestRun,
       model,
       onError,
       onMessageComplete,
@@ -384,7 +383,7 @@ export const useAssistantChatRuntime = ({
   );
 
   const handleCancel = useCallback(async () => {
-    abortControllerRef.current?.abort();
+    latestRun.abort();
     setIsRunning(false);
     setThreadMessages(
       messagesRef.current.map((message) =>
@@ -393,13 +392,13 @@ export const useAssistantChatRuntime = ({
           : message
       )
     );
-  }, [setThreadMessages]);
+  }, [latestRun, setThreadMessages]);
 
   const handleReset = useCallback(() => {
-    abortControllerRef.current?.abort();
+    latestRun.abort();
     setIsRunning(false);
     setThreadMessages([]);
-  }, [setThreadMessages]);
+  }, [latestRun, setThreadMessages]);
 
   // External broadcast — when the caller bumps `broadcast.seq`, append the
   // payload text as a new user message and run a completion. The ref is seeded
@@ -428,13 +427,6 @@ export const useAssistantChatRuntime = ({
     stopSeenCountRef.current = stopCount;
     void handleCancel();
   }, [stopCount, handleCancel]);
-
-  // Abort any in-flight request on unmount (panel removed or remounted).
-  useEffect(() => {
-    return () => {
-      abortControllerRef.current?.abort();
-    };
-  }, []);
 
   // Surface running-state transitions so a parent can aggregate Stop logic
   // across multiple AssistantChat instances.

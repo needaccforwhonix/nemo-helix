@@ -3,6 +3,7 @@
 
 import type { SubmitUploadType } from '@nemo/common/src/components/UploadModal/types';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
+import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { logger } from '@nemo/common/src/utils/logger';
 import type { FileSampleMethod } from '@nemo/common/src/utils/sampleTextLines';
@@ -60,22 +61,24 @@ export function useModelComparePrompts({
 
   // Monotonic run id. Incremented on invalidation; guards stale writeCell calls.
   const runIdRef = useRef(0);
-  // AbortController for the active run; aborted when a new run starts,
-  // dataset/sampling changes, or the component unmounts.
-  const runAbortRef = useRef<AbortController | null>(null);
+  // Aborted when a new run starts, dataset/sampling changes, or the component unmounts.
+  const latestRun = useLatestAbortController();
 
   const rowCount = fileResult?.rowCount ?? 0;
 
-  const handleFileChange = useCallback((result: DatasetInputFileResult | null) => {
-    runIdRef.current += 1;
-    runAbortRef.current?.abort();
-    setFileResult(result);
-    setPromptRows([]);
-    setPromptKeyAutoDetected(result?.keyMapping.promptKey != null);
-    if (result) {
-      setSampleSize(Math.min(DEFAULT_SAMPLE_SIZE, result.rowCount || DEFAULT_SAMPLE_SIZE));
-    }
-  }, []);
+  const handleFileChange = useCallback(
+    (result: DatasetInputFileResult | null) => {
+      runIdRef.current += 1;
+      latestRun.abort();
+      setFileResult(result);
+      setPromptRows([]);
+      setPromptKeyAutoDetected(result?.keyMapping.promptKey != null);
+      if (result) {
+        setSampleSize(Math.min(DEFAULT_SAMPLE_SIZE, result.rowCount || DEFAULT_SAMPLE_SIZE));
+      }
+    },
+    [latestRun]
+  );
 
   // Override the auto-detected prompt column. Updating `keyMapping.promptKey`
   // triggers the row-rebuild effect below; fresh rows clear stale responses.
@@ -121,9 +124,7 @@ export function useModelComparePrompts({
     runIdRef.current += 1;
     const myRunId = runIdRef.current;
 
-    runAbortRef.current?.abort();
-    const runController = new AbortController();
-    runAbortRef.current = runController;
+    const runController = latestRun.renew();
 
     setIsRunning(true);
     clearResponses();
@@ -191,22 +192,20 @@ export function useModelComparePrompts({
         await Promise.allSettled(batch);
       }
     } finally {
-      if (runAbortRef.current === runController) {
-        runAbortRef.current = null;
+      if (latestRun.isCurrent(runController)) {
         setIsRunning(false);
       }
     }
-  }, [models, promptRows, workspace, createCompletion, clearResponses]);
+  }, [models, promptRows, workspace, createCompletion, clearResponses, latestRun]);
 
   // Cancel an in-flight run without clearing results. Bumping the run id makes
   // any writes from aborted (rejected) requests no-op, so completed cells keep
   // their results and still-pending cells stay blank. A later Run clears all.
   const cancelRun = useCallback(() => {
     runIdRef.current += 1;
-    runAbortRef.current?.abort();
-    runAbortRef.current = null;
+    latestRun.abort();
     setIsRunning(false);
-  }, []);
+  }, [latestRun]);
 
   const hasPromptKey = fileResult?.keyMapping.promptKey != null;
   const hasAssignedModel = models.some((m) => m.modelURN !== null);
@@ -254,21 +253,14 @@ export function useModelComparePrompts({
     onReadyChange?.(isReady);
   }, [isReady, onReadyChange]);
 
-  // Abort any active run on unmount (e.g. tab switch, navigation).
-  useEffect(() => {
-    return () => {
-      runAbortRef.current?.abort();
-    };
-  }, []);
-
   // Drive the prompt table from parsed preview rows + sampling controls (no separate file preview).
   useEffect(() => {
     if (!fileResult?.keyMapping.promptKey || !fileResult.parsedRows?.length) return;
 
     runIdRef.current += 1;
-    runAbortRef.current?.abort();
+    latestRun.abort();
     setPromptRows(buildPromptRowsFromParsedRows(fileResult, sampleSize, sampleMethod));
-  }, [fileResult, sampleSize, sampleMethod]);
+  }, [fileResult, latestRun, sampleSize, sampleMethod]);
 
   // Auto-select the agent's matching sample when the user lands on Run Prompts
   // via the agent overlay. Tracks the last-auto-selected agent in a ref so we

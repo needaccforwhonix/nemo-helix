@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isAbortError } from '@nemo/common/src/components/AssistantChat/completionUtils';
+import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import type { PreviewRequest } from '@nemo/sdk/generated/anonymizer/schema';
 import {
   streamAnonymizerPreview,
   type PreviewFrame,
 } from '@studio/routes/AnonymizerBuilderRoute/previewApi';
-import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
+import { startTransition, useCallback, useState } from 'react';
 
 const DEFAULT_TEXT_COLUMN = 'text';
 
@@ -59,23 +60,19 @@ export const useAnonymizerPreview = ({
   const [error, setError] = useState<string | undefined>(undefined);
   const [hasRun, setHasRun] = useState(false);
   const [wasStopped, setWasStopped] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-  const runIdRef = useRef(0);
-
-  useEffect(() => () => abortRef.current?.abort(), []);
+  const latestRun = useLatestAbortController();
 
   const stopPreview = useCallback(() => {
-    if (!abortRef.current) return;
+    if (!isPreviewing) {
+      return;
+    }
     setWasStopped(true);
-    abortRef.current.abort();
-  }, []);
+    latestRun.abort();
+  }, [isPreviewing, latestRun]);
 
   const runPreview = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const runId = ++runIdRef.current;
-    const isCurrent = (): boolean => runIdRef.current === runId;
+    const controller = latestRun.renew();
+    const isCurrent = (): boolean => latestRun.isCurrent(controller);
 
     const onFrame = (frame: PreviewFrame) => {
       if (!isCurrent()) return;
@@ -113,7 +110,6 @@ export const useAnonymizerPreview = ({
       const request = await getRequest();
       if (!isCurrent()) return;
       if (!request) {
-        abortRef.current = null;
         return;
       }
 
@@ -131,13 +127,12 @@ export const useAnonymizerPreview = ({
       if (isAbortError(err) || !isCurrent()) return;
       setError((err instanceof Error && err.message) || 'The preview run failed.');
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
+      if (isCurrent()) {
         setIsPreviewing(false);
         setIsDownloadingModel(false);
       }
     }
-  }, [workspace, accessToken, getRequest]);
+  }, [latestRun, workspace, accessToken, getRequest]);
 
   return {
     result,

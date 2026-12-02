@@ -3,6 +3,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
+import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { getErrorMessage } from '@nemo/common/src/utils/error';
 import {
   type DraftInputs,
@@ -17,7 +18,7 @@ import {
 import { getWorkspaceAndModel } from '@studio/components/NewDataDesignerJobForm/utils';
 import type { CustomizationFormFields } from '@studio/util/forms/customization';
 import type { ChatCompletion } from 'openai/resources/index.mjs';
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useState } from 'react';
 import { type UseFormReturn, useForm } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -94,8 +95,7 @@ export const useDescribeWithAi = (
 
   // Leaving the AI option unmounts the panel while a run may still be in flight. Aborting it
   // keeps a late reply from publishing a draft the user can no longer see.
-  const runRef = useRef<AbortController | null>(null);
-  useEffect(() => () => runRef.current?.abort(), []);
+  const latestRun = useLatestAbortController();
 
   const runGeneration = useCallback(
     async ({ model, prompt }: DescribeWithAiFormValues, inputs: DraftInputs | null) => {
@@ -103,9 +103,7 @@ export const useDescribeWithAi = (
         setRequestError(ERROR_INPUTS_NOT_READY);
         return;
       }
-      runRef.current?.abort();
-      const run = new AbortController();
-      runRef.current = run;
+      const run = latestRun.renew();
       setIsGenerating(true);
       setRetry(0);
       setRequestError(null);
@@ -154,10 +152,10 @@ export const useDescribeWithAi = (
         setValidation(null);
       } finally {
         // A newer run aborts this one but is still in flight, so only the latest run settles.
-        if (runRef.current === run) setIsGenerating(false);
+        if (latestRun.isCurrent(run)) setIsGenerating(false);
       }
     },
-    [chatCompletion, onDraft, workspace]
+    [chatCompletion, latestRun, onDraft, workspace]
   );
 
   const clearDraft = useCallback(() => {
