@@ -84,3 +84,22 @@ def test_a_skill_without_a_valid_source_is_refused(body: dict[str, Any], message
     assert response.status_code == 422
     assert message in response.text
     entity_client.create.assert_not_awaited()
+
+
+def test_a_source_that_could_not_be_read_back_is_refused() -> None:
+    """A workspace's name may hold `+`, which a FileSet reference can't; the qualified source would not parse."""
+    entity_client = AsyncMock()
+    skills = "/apis/agents/v2/workspaces/team+qa/skills"
+
+    refused = _test_client(entity_client).post(skills, json={"name": "x", "source": {"fileset": "review-skills"}})
+
+    assert refused.status_code == 422
+    assert "can't name workspace 'team+qa'" in refused.text
+    entity_client.create.assert_not_awaited()
+
+    # A FileSet of a workspace a reference can name is still this workspace's to point at.
+    entity_client.create = AsyncMock(side_effect=_stamp)
+    accepted = _test_client(entity_client).post(
+        skills, json={"name": "x", "source": {"fileset": "shared/review-skills"}}
+    )
+    assert accepted.status_code == 201

@@ -911,7 +911,8 @@ def _cache_stamp(
 
     ``mcp_servers`` and ``skills`` have their own keys: the servers as given, the skill
     directories by content and in order, since Harbor keeps the last of two skills with
-    one name.
+    one name. A directory that is itself a skill is stamped with its name too, since
+    Harbor names the skill after it.
     """
     # Missing execution storage is invalid configuration, not a best-effort filesystem failure.
     jobs_dir = _require_jobs_dir(config)
@@ -933,9 +934,7 @@ def _cache_stamp(
         )
 
     mcp_servers = [server.model_dump(mode="json") for server in config.mcp_servers]
-    skill_digests = [
-        _digest_directory(_safe_resolve(path.expanduser()), exclude=excluded_roots) for path in config.skills
-    ]
+    skill_digests = [_skill_stamp(_safe_resolve(path.expanduser()), exclude=excluded_roots) for path in config.skills]
 
     return {
         "version": CACHE_STAMP_VERSION,
@@ -1333,6 +1332,16 @@ def _build_native_job(
             await _create_and_run(AgentConfig(import_path=config.agent_import_path, **agent_options))
 
     return job_dir, run_job
+
+
+def _skill_stamp(directory: Path, *, exclude: frozenset[Path]) -> list[str]:
+    """A ``skills`` directory as the cache sees it: the name Harbor gives it, and its content.
+
+    Harbor names a skill after its directory. A folder of skills has no name of its own: its skills'
+    names are paths inside it, which the content digest covers.
+    """
+    name = directory.name if (directory / "SKILL.md").is_file() else ""
+    return [name, _digest_directory(directory, exclude=exclude)]
 
 
 def _existing_skills_dir(path: Path) -> str:

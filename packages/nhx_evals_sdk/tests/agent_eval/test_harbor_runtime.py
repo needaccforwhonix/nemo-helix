@@ -1176,7 +1176,18 @@ async def test_under_covered_job_resumes_when_harbor_can(tmp_path: Path, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mutation",
-    ["agent", "agent_kwargs", "env_secrets", "env_vars", "mcp_servers", "skills", "skill_contents", "task", "option"],
+    [
+        "agent",
+        "agent_kwargs",
+        "env_secrets",
+        "env_vars",
+        "mcp_servers",
+        "skills",
+        "skill_contents",
+        "skill_name",
+        "task",
+        "option",
+    ],
 )
 async def test_changed_inputs_invalidate_the_cache(tmp_path: Path, mutation: str) -> None:
     # Each of these changes what a run would produce, so the stamped dir must not be
@@ -1211,6 +1222,13 @@ async def test_changed_inputs_invalidate_the_cache(tmp_path: Path, mutation: str
             # The same directory with other contents is another run.
             _stamp_for(config, task, job_dir)
             (skill / "SKILL.md").write_text("Review the diff twice.\n")
+    elif mutation == "skill_name":
+        # Harbor names a skill after its directory, so the same files under another name are another run.
+        skill = tmp_path / "review"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("Review the diff.\n")
+        _stamp_for(config.model_copy(update={"skills": [skill]}), task, job_dir)
+        config = config.model_copy(update={"skills": [skill.rename(tmp_path / "audit")]})
     elif mutation == "task":
         (dataset_path / "t" / "task.toml").write_text('[task]\nname = "t"\nchanged = true\n')
     else:

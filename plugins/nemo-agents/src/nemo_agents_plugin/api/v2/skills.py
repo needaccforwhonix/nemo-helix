@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from nemo_agents_plugin.api.v2._perms import SkillPerms
 from nemo_agents_plugin.api.v2.dependencies import get_entity_client
 from nemo_agents_plugin.api.v2.environments import _create_entity, _delete_entity, _get_entity, _list_entities
@@ -38,12 +38,11 @@ async def create_skill(
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> Skill:
     """Create a Skill. A source FileSet named without a workspace is the skill's own workspace's."""
-    skill = Skill(
-        name=body.name,
-        workspace=workspace,
-        description=body.description,
-        source=body.source.in_workspace(workspace),
-    )
+    try:
+        source = body.source.in_workspace(workspace)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    skill = Skill(name=body.name, workspace=workspace, description=body.description, source=source)
     return await _create_entity(entity_client, skill, kind="skill", name=body.name, workspace=workspace)
 
 

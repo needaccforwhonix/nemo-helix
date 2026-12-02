@@ -331,10 +331,21 @@ class FilesetSkillSource(BaseModel):
         return "/".join(parts)
 
     def in_workspace(self, workspace: str) -> Self:
-        """This source with its FileSet qualified: a bare name is read from ``workspace``."""
+        """This source with its FileSet qualified: a bare name is read from ``workspace``.
+
+        Raises:
+            ValueError: A FileSet reference can't name ``workspace``. A workspace's name may hold `+`, `@`
+                or `:`, which a reference can't, and a reference stored so could not be read back.
+        """
         if "/" in self.fileset:
             return self
-        return self.model_copy(update={"fileset": f"{workspace}/{self.fileset}"})
+        qualified = f"{workspace}/{self.fileset}"
+        if re.fullmatch(ENTITY_REF_PATTERN, qualified) is None:
+            raise ValueError(
+                f"a FileSet reference can't name workspace {workspace!r}: a reference holds only letters, digits, "
+                "`_`, `-` and `.`"
+            )
+        return self.model_copy(update={"fileset": qualified})
 
 
 #: Where a skill's files live. A FileSet folder is the only kind so far; each further kind is told by its
