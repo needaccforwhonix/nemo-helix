@@ -16,7 +16,6 @@ import {
   type ReconStep,
 } from '@agent-hardener/components/swarm/swarmModel';
 import { useSwarmEvents } from '@agent-hardener/components/swarm/useSwarmEvents';
-import { useRunForJob } from '@agent-hardener/components/useRunForJob';
 import {
   agentHardenerListRuns,
   useAgentHardenerCreateSynthBenignJob,
@@ -56,8 +55,17 @@ export const useGenerateBenignSuite = (
 
   // The service-driven job creates its run record shortly after start (linked by job_id); poll for it so we
   // can subscribe to its event stream.
-  const lookup = useRunForJob(workspace, runName ? '' : jobName, { attempts: 15, intervalMs: 1000 });
-  const resolvedRunName = runName || lookup.runName || '';
+  const resolveRun = async (job: string): Promise<void> => {
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const { data } = await agentHardenerListRuns(workspace, { sort: '-created_at', page_size: 20 });
+      const run = (data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === job);
+      if (run?.name) {
+        setRunName(run.name);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  };
 
   // Re-attach to a generation already in flight for this manifest.
   //
@@ -91,6 +99,7 @@ export const useGenerateBenignSuite = (
         completedFor.current = '';
         adoptedFor.current = manifestName; // this session supersedes anything we might adopt
         setJobName(job.name);
+        void resolveRun(job.name);
       },
       onError: () => toast.error('Failed to start benign-suite generation.'),
     },
@@ -116,7 +125,7 @@ export const useGenerateBenignSuite = (
 
   // Declared after `terminal` so the event poll can stop with the job; the synth run emits nothing once
   // its job reaches a terminal status.
-  const events = useSwarmEvents(workspace, resolvedRunName, terminal);
+  const events = useSwarmEvents(workspace, runName, terminal);
   const recon = useMemo(() => reconSteps(events), [events]);
   const activity = useMemo(() => currentActivity(events), [events]);
 
@@ -134,7 +143,7 @@ export const useGenerateBenignSuite = (
         data: { spec: { manifest_id: manifestName, driver: 'service' } },
       }),
     active: Boolean(jobName) && !terminal,
-    starting: Boolean(jobName) && !resolvedRunName,
+    starting: Boolean(jobName) && !runName,
     status,
     activity,
     recon,
