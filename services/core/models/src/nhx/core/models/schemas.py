@@ -11,6 +11,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Self, Union
 from urllib.parse import urlparse
 
 from nemo_helix_plugin.inference_middleware import BackendFormat
+from nemo_helix_plugin.models.backends import ModelProviderConnection
 from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelModality
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.auth import AuthContext
@@ -494,7 +495,7 @@ class ServedModelMapping(BaseModel):
     )
 
 
-class ModelProvider(ModelEntityBaseModel):
+class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
     """
     A ModelProvider defines a reachable network endpoint that provides an inference
     service for one or more Model Entities. Examples of Model Providers include
@@ -514,8 +515,9 @@ class ModelProvider(ModelEntityBaseModel):
         description="Optional description of the model provider",
         max_length=1000,
     )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
+    host_url: str | None = Field(
+        default=None,
+        description="Legacy network endpoint URL for the model provider",
         max_length=2048,
     )
     api_key_secret_name: Optional[str] = Field(
@@ -594,10 +596,17 @@ class ModelProviderSort(StrEnum):
     STATUS_DESC = "-status"
 
 
-class CreateModelProviderRequest(BaseModel):
+class CreateModelProviderRequest(ModelProviderConnection):
     """Request model for creating a ModelProvider."""
 
     model_config = ENTITY_NAME_CONFIG
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection()
+        _validate_host_url(self.http_config.host_url)
+        _validate_auth_header_format(self.http_config.auth_header_format)
+        return self
 
     name: str = Field(
         description=f"Name of the model provider. {constants.NAME_PATTERN_DESCRIPTION}",
@@ -615,10 +624,6 @@ class CreateModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: Optional[str] = Field(
         default=None,
@@ -678,16 +683,23 @@ class CreateModelProviderRequest(BaseModel):
 
     @field_validator("host_url")
     @classmethod
-    def validate_host_url(cls, v: str) -> str:
-        return _validate_host_url(v)
+    def validate_host_url(cls, v: str | None) -> str | None:
+        return _validate_host_url(v) if v is not None else None
 
 
-class UpsertModelProviderRequest(BaseModel):
+class UpsertModelProviderRequest(ModelProviderConnection):
     """Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
     All fields must be provided - partial updates are not supported for security reasons.
     Use PUT /status endpoint to update status-related fields only.
     """
+
+    @model_validator(mode="after")
+    def validate_backend_connection(self) -> Self:
+        self.validate_connection()
+        _validate_host_url(self.http_config.host_url)
+        _validate_auth_header_format(self.http_config.auth_header_format)
+        return self
 
     project: Optional[str] = Field(
         default=None,
@@ -699,10 +711,6 @@ class UpsertModelProviderRequest(BaseModel):
         default=None,
         description="Optional description of the model provider",
         max_length=1000,
-    )
-    host_url: str = Field(
-        description="The network endpoint URL for the model provider",
-        max_length=2048,
     )
     api_key_secret_name: Optional[str] = Field(
         default=None,
@@ -762,8 +770,8 @@ class UpsertModelProviderRequest(BaseModel):
 
     @field_validator("host_url")
     @classmethod
-    def validate_host_url(cls, v: str) -> str:
-        return _validate_host_url(v)
+    def validate_host_url(cls, v: str | None) -> str | None:
+        return _validate_host_url(v) if v is not None else None
 
 
 class UpdateModelProviderStatusRequest(BaseModel):

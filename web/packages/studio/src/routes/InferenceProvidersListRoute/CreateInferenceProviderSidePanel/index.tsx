@@ -29,6 +29,7 @@ import {
 } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel/inferenceProviderPresets';
 import { CreateSecretModal } from '@studio/routes/SecretsListRoute/CreateSecretModal';
 import { SecretSearchableSelect } from '@studio/routes/SecretsListRoute/SecretSearchableSelect';
+import { modelProviderConnection } from '@studio/utils/modelProviderConnection';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type SubmitHandler, useForm } from 'react-hook-form';
@@ -102,7 +103,9 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
     return {
       existingNames: new Set(providers.map((p) => p.name)),
       existingHostUrls: new Set(
-        providers.map((p) => (p.host_url ? normalizeHostUrl(p.host_url) : '')).filter(Boolean)
+        providers
+          .map((p) => normalizeHostUrl(modelProviderConnection(p).host_url ?? ''))
+          .filter(Boolean)
       ),
     };
   }, [providersData?.data]);

@@ -376,7 +376,7 @@ async def refresh_model_provider_info(
     now = datetime.now()
     model_provider = model_info.model_provider
 
-    api_key_secret_name = model_provider.api_key_secret_name
+    api_key_secret_name = model_provider.http_config.api_key_secret_name
     secret_value_diff = now - model_info.secret_value_updated_at
     if (
         api_key_secret_name

@@ -120,8 +120,9 @@ async def create_provider(
     auth_context = AuthContext.from_principal(auth_client.principal)
 
     try:
-        if request.api_key_secret_name:
-            await check_secret_access(secrets, request.api_key_secret_name, workspace)
+        secret_name = request.http_config.api_key_secret_name
+        if secret_name:
+            await check_secret_access(secrets, secret_name, workspace)
         if request.model_deployment_id:
             await check_deployment_access(auth_client, request.model_deployment_id, workspace)
         provider = await service.create_model_provider(request, workspace, auth_context=auth_context)
@@ -198,8 +199,9 @@ async def upsert_provider(
     auth_context = AuthContext.from_principal(auth_client.principal)
 
     try:
-        if request.api_key_secret_name:
-            await check_secret_access(secrets, request.api_key_secret_name, workspace)
+        secret_name = request.http_config.api_key_secret_name
+        if secret_name:
+            await check_secret_access(secrets, secret_name, workspace)
         if request.model_deployment_id:
             await check_deployment_access(auth_client, request.model_deployment_id, workspace)
         provider = await service.upsert_model_provider(workspace, name, request, auth_context=auth_context)

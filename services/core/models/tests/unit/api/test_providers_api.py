@@ -368,6 +368,37 @@ def test_create_provider_with_default_and_required_extra_fields(client, mock_mod
     assert response_data["required_extra_headers"] == required_extra_headers
 
 
+@pytest.mark.parametrize("method", ["post", "put"])
+def test_nested_provider_checks_secret_access(client, mock_model_provider_service, monkeypatch, method):
+    check = AsyncMock(side_effect=PermissionError("nested secret denied"))
+    monkeypatch.setattr("nhx.core.models.api.v2.providers.check_secret_access", check)
+    payload = {"backend_config": {"host_url": "https://example.com", "api_key_secret_name": "nested-key"}}
+    path = "/apis/models/v2/workspaces/default/providers"
+    if method == "post":
+        payload["name"] = "provider"
+    else:
+        path += "/provider"
+    response = getattr(client, method)(path, json=payload)
+    assert response.status_code == 403
+    assert "nested secret denied" in response.json()["detail"]
+    assert check.await_args.args[1:] == ("nested-key", "default")
+    mock_model_provider_service.create_model_provider.assert_not_awaited()
+    mock_model_provider_service.upsert_model_provider.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method", ["post", "put"])
+def test_mixed_provider_configuration_returns_422(client, method):
+    payload = {"host_url": "https://legacy.example", "backend_config": {"host_url": "https://nested.example"}}
+    path = "/apis/models/v2/workspaces/default/providers"
+    if method == "post":
+        payload["name"] = "provider"
+    else:
+        path += "/provider"
+    response = getattr(client, method)(path, json=payload)
+    assert response.status_code == 422
+    assert "cannot be combined" in response.text
+
+
 def test_create_provider_without_extra_fields(client, mock_model_provider_service):
     """Test creating a provider without extra_body and extra_headers."""
     request_body = {

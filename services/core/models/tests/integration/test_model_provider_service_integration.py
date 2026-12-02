@@ -54,6 +54,35 @@ def sample_create_request():
 
 
 @pytest.mark.asyncio
+async def test_nested_provider_persists_and_round_trips(model_provider_service):
+    config = {"host_url": "https://nested.example/v1", "auth_header_format": "X-Key: <auth_secret>"}
+    await model_provider_service.create_model_provider(
+        CreateModelProviderRequest.model_validate({"name": "nested-provider", "backend_config": config}), "default"
+    )
+    retrieved = await model_provider_service.get_model_provider(
+        GetModelProviderRequest(workspace="default", name="nested-provider")
+    )
+    assert retrieved is not None
+    assert retrieved.host_url is None
+    assert retrieved.auth_header_format is None
+    assert retrieved.backend_config is not None
+    assert retrieved.backend_config.host_url == config["host_url"]
+    assert retrieved.backend_config.auth_header_format == config["auth_header_format"]
+    listed = await model_provider_service.list_model_providers("default")
+    assert listed.data[0].backend_config == retrieved.backend_config
+
+    await model_provider_service.upsert_model_provider(
+        "default", "nested-provider", UpsertModelProviderRequest(host_url="https://legacy.example/v1")
+    )
+    migrated = await model_provider_service.get_model_provider(
+        GetModelProviderRequest(workspace="default", name="nested-provider")
+    )
+    assert migrated is not None
+    assert migrated.backend_config is None
+    assert migrated.host_url == "https://legacy.example/v1"
+
+
+@pytest.mark.asyncio
 async def test_create_model_provider_integration(
     model_provider_service, sample_create_request, client_context, create_secret
 ):

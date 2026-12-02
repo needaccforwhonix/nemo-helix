@@ -439,6 +439,8 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
     # Mock provider exists (retrieve succeeds) with matching host_url
     mock_provider = MagicMock()
     mock_provider.host_url = "http://test-ns/test-deployment"
+    mock_provider.http_config.host_url = mock_provider.host_url
+    mock_provider.backend_config = None
     mock_provider.description = "Existing provider"
     mock_provider.enabled_models = None
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
@@ -474,6 +476,8 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
     # Mock provider exists (retrieve succeeds) with different host_url
     mock_provider = MagicMock()
     mock_provider.host_url = "http://old-host/test-deployment"
+    mock_provider.http_config.host_url = mock_provider.host_url
+    mock_provider.backend_config = None
     mock_provider.description = "Existing provider"
     mock_provider.enabled_models = ["model1", "model2"]
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))

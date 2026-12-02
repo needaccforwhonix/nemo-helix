@@ -62,6 +62,26 @@ describe('InferenceProviderDetailsSidePanel', () => {
     expect(screen.getByText('my-secret')).toBeInTheDocument();
   });
 
+  it('renders nested connection settings without populated legacy fields', async () => {
+    render(
+      <InferenceProviderDetailsSidePanel
+        open
+        onClose={mockOnClose}
+        provider={baseProvider({
+          host_url: undefined,
+          backend_type: 'generic_http',
+          backend_config: {
+            host_url: 'https://nested.example/v1',
+            api_key_secret_name: 'nested-secret',
+          },
+        })}
+      />
+    );
+    await screen.findByRole('dialog');
+    expect(screen.getByText('https://nested.example/v1')).toBeInTheDocument();
+    expect(screen.getByText('nested-secret')).toBeInTheDocument();
+  });
+
   it('renders status message in a banner when status_message is present', async () => {
     render(
       <InferenceProviderDetailsSidePanel

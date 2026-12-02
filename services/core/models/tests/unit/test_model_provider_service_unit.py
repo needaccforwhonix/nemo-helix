@@ -85,6 +85,55 @@ def sample_provider_entity():
 
 
 @pytest.mark.asyncio
+async def test_migrate_provider_connection_preserves_representation_and_status(mock_entity_client):
+    entity = create_provider_entity(
+        name="provider",
+        workspace="default",
+        host_url="https://example.com/v1",
+        api_key_secret_name="key",
+        status=ModelProviderStatus.READY,
+    )
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    service = ModelProviderService(mock_entity_client)
+    request = UpsertModelProviderRequest.model_validate(
+        {"backend_config": {"host_url": "https://example.com/v1", "api_key_secret_name": "key"}}
+    )
+
+    nested = await service.upsert_model_provider("default", "provider", request)
+
+    assert nested.host_url is None
+    assert nested.api_key_secret_name is None
+    assert nested.backend_config == request.backend_config
+    assert nested.status == ModelProviderStatus.READY
+    assert entity.model_dump()["backend_config"]["api_key_secret_name"] == "key"
+
+    legacy = await service.upsert_model_provider(
+        "default", "provider", UpsertModelProviderRequest(host_url="https://example.com/v1", api_key_secret_name="key")
+    )
+    assert legacy.backend_config is None
+    assert legacy.host_url == "https://example.com/v1"
+    assert legacy.status == ModelProviderStatus.READY
+
+
+@pytest.mark.asyncio
+async def test_nested_connection_change_resets_status(mock_entity_client):
+    entity = create_provider_entity(
+        name="provider", workspace="default", host_url="https://old.example", status=ModelProviderStatus.READY
+    )
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    service = ModelProviderService(mock_entity_client)
+    result = await service.upsert_model_provider(
+        "default",
+        "provider",
+        UpsertModelProviderRequest.model_validate({"backend_config": {"host_url": "https://new.example"}}),
+    )
+    assert result.status == ModelProviderStatus.CREATED
+    assert result.http_config.host_url == "https://new.example"
+
+
+@pytest.mark.asyncio
 async def test_create_model_provider_success(
     model_provider_service, mock_entity_client, sample_create_request, sample_provider_entity
 ):

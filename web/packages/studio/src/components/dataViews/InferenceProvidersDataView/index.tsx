@@ -39,6 +39,7 @@ import type {
 import { Stack, Text } from '@nvidia/foundations-react-core';
 import { EditInferenceProviderModal } from '@studio/routes/InferenceProvidersListRoute/EditInferenceProviderModal';
 import { InferenceProviderDetailsSidePanel } from '@studio/routes/InferenceProvidersListRoute/InferenceProviderDetailsSidePanel';
+import { modelProviderConnection } from '@studio/utils/modelProviderConnection';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
 
@@ -166,7 +167,7 @@ export const InferenceProvidersDataView: FC<InferenceProvidersDataViewProps> = (
         accessor('host_url', {
           header: 'Host URL',
           cell({ row }) {
-            const url = row.original.host_url;
+            const url = modelProviderConnection(row.original).host_url;
             return (
               <Text className="truncate max-w-[280px]" title={url}>
                 {url || '-'}

@@ -72,6 +72,8 @@ def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
         workspace=entity.workspace,
         project=entity.project,
         description=entity.description,
+        backend_type=entity.backend_type,
+        backend_config=entity.backend_config,
         host_url=entity.host_url,
         api_key_secret_name=entity.api_key_secret_name,
         served_models=entity.served_models or [],
@@ -125,6 +127,8 @@ class ModelProviderService:
             workspace=workspace,
             project=request.project,
             description=request.description,
+            backend_type=request.backend_type,
+            backend_config=request.backend_config,
             host_url=request.host_url,
             api_key_secret_name=request.api_key_secret_name,
             enabled_models=request.enabled_models,
@@ -247,8 +251,9 @@ class ModelProviderService:
             # incoming status (Studio's edit modal re-sends the old status verbatim, which would
             # otherwise re-assert a stale READY on a provider whose key was just rotated).
             connection_changed = (
-                existing_entity.api_key_secret_name != request.api_key_secret_name
-                or existing_entity.host_url != request.host_url
+                existing_entity.backend_type != request.backend_type
+                or existing_entity.http_config.api_key_secret_name != request.http_config.api_key_secret_name
+                or existing_entity.http_config.host_url != request.http_config.host_url
             )
             if connection_changed:
                 status = ModelProviderStatus.CREATED
@@ -256,6 +261,8 @@ class ModelProviderService:
 
             existing_entity.project = request.project
             existing_entity.description = request.description
+            existing_entity.backend_type = request.backend_type
+            existing_entity.backend_config = request.backend_config
             existing_entity.host_url = request.host_url
             existing_entity.api_key_secret_name = request.api_key_secret_name
             existing_entity.enabled_models = request.enabled_models
@@ -281,6 +288,8 @@ class ModelProviderService:
                 workspace=workspace,
                 project=request.project,
                 description=request.description,
+                backend_type=request.backend_type,
+                backend_config=request.backend_config,
                 host_url=request.host_url,
                 api_key_secret_name=request.api_key_secret_name,
                 enabled_models=request.enabled_models,

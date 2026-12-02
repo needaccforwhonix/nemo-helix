@@ -20,6 +20,7 @@ from nemo_helix_plugin.inference_middleware_models import (
     VirtualModel,
     VirtualModelInferenceConfig,
 )
+from nemo_helix_plugin.models.types import ModelProvider
 from nhx.core.inference_gateway.api.middleware_registry import (
     InferenceMiddlewareCacheAccessorImpl,
     MiddlewareConfigRef,
@@ -83,17 +84,17 @@ def _make_mock_plugin() -> NemoInferenceMiddleware:
 
 
 def _make_model_provider_info(workspace: str, name: str, host_url: str = "http://nim.svc") -> ModelProviderInfo:
-    provider = MagicMock()
-    provider.workspace = workspace
-    provider.name = name
-    provider.host_url = host_url
-    provider.api_key_secret_name = None
-    provider.auth_header_format = None
-    provider.calls_back_as_caller = False
-    provider.default_extra_body = {}
-    provider.required_extra_body = {}
-    provider.default_extra_headers = {}
-    provider.required_extra_headers = {}
+    provider = ModelProvider(
+        workspace=workspace,
+        name=name,
+        host_url=host_url,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        default_extra_body={},
+        required_extra_body={},
+        default_extra_headers={},
+        required_extra_headers={},
+    )
     return ModelProviderInfo(model_provider=provider)
 
 

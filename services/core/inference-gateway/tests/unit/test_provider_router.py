@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from multidict import CIMultiDict
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.models.types import ModelProviderStatus
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.v2 import providers
@@ -48,6 +49,26 @@ def test_provider_proxy_without_discovered_models(
     assert upstream["url"] == "https://upstream.example/custom/v1/chat/completions"
     assert upstream["params"] == {"trace": "yes"}
     assert json.loads(upstream["data"]) == payload
+
+
+def test_nested_provider_connection_is_used_for_proxy(client: TestClient, mock_proxy_client, model_cache: ModelCache):
+    info = model_cache.get_from_provider("default", "ollama")
+    assert info is not None
+    info.model_provider.host_url = None
+    info.model_provider.backend_config = GenericHTTPBackendConfig(
+        host_url="https://nested.example/v1",
+        api_key_secret_name="nested-key",
+        auth_header_format="X-Key: <auth_secret>",
+    )
+    info.secret_value = "resolved-secret"
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/chat/completions", json={"model": "upstream/model"}
+    )
+    assert response.status_code == 200
+    upstream = mock_proxy_client.request.call_args.kwargs
+    assert upstream["url"] == "https://nested.example/v1/chat/completions"
+    assert upstream["headers"]["X-Key"] == "resolved-secret"
+    assert json.loads(upstream["data"])["model"] == "upstream/model"
 
 
 def test_provider_proxy_with_headers(client: TestClient, mock_proxy_client):
