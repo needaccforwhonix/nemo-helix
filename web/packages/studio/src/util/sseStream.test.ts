@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { parseSseEvent, type SseEvent, streamSse } from '@studio/util/sseStream';
+import { parseSseEvent, readSseStream, type SseEvent, streamSse } from '@studio/util/sseStream';
 
 describe('parseSseEvent', () => {
   it('parses data and id, stripping the single leading space', () => {
@@ -18,6 +18,101 @@ describe('parseSseEvent', () => {
 
   it('tolerates CRLF line endings', () => {
     expect(parseSseEvent('id: 3\r\ndata: hi\r')).toEqual({ data: 'hi', id: '3' });
+  });
+
+  it('keeps the event name', () => {
+    expect(parseSseEvent('event: done\ndata: ')).toEqual({ data: '', event: 'done' });
+  });
+
+  it('keeps a leading empty data line', () => {
+    expect(parseSseEvent('data:\ndata: x')).toEqual({ data: '\nx' });
+  });
+});
+
+const chunkedBody = (chunks: string[]): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      const encoder = new TextEncoder();
+      chunks.forEach((chunk) => controller.enqueue(encoder.encode(chunk)));
+      controller.close();
+    },
+  });
+
+const readAll = async (
+  chunks: string[],
+  options?: Parameters<typeof readSseStream>[2]
+): Promise<SseEvent[]> => {
+  const received: SseEvent[] = [];
+  await readSseStream(
+    chunkedBody(chunks),
+    (event) => {
+      received.push(event);
+    },
+    options
+  );
+  return received;
+};
+
+describe('readSseStream', () => {
+  it('joins an event split across reads', async () => {
+    const received = await readAll(['event: cu', 'stom\ndata: {"a"', ':1}\n', '\n']);
+
+    expect(received).toEqual([{ event: 'custom', data: '{"a":1}' }]);
+  });
+
+  it('finds a CRLF boundary split across reads', async () => {
+    const received = await readAll(['data: one\r\n\r', '\ndata: two\r\n\r\n']);
+
+    expect(received.map((event) => event.data)).toEqual(['one', 'two']);
+  });
+
+  it('drops a trailing event without a blank line by default', async () => {
+    const received = await readAll(['data: one\n\n', 'event: done\ndata: two']);
+
+    expect(received.map((event) => event.data)).toEqual(['one']);
+  });
+
+  it('flushes a trailing event without a blank line when asked', async () => {
+    const received = await readAll(['data: one\n\n', 'event: done\ndata: two'], {
+      flushIncompleteEvent: true,
+    });
+
+    expect(received).toEqual([{ data: 'one' }, { event: 'done', data: 'two' }]);
+  });
+
+  it('stops and cancels the body when onEvent returns false', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: one\n\ndata: two\n\n'));
+      },
+      cancel,
+    });
+    const received: string[] = [];
+
+    await readSseStream(body, (event) => {
+      received.push(event.data);
+      return false;
+    });
+
+    expect(received).toEqual(['one']);
+    expect(cancel).toHaveBeenCalled();
+    expect(body.locked).toBe(false);
+  });
+
+  it('does not cancel a body that ended normally', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: one\n\n'));
+        controller.close();
+      },
+      cancel,
+    });
+
+    await readSseStream(body, () => true);
+
+    expect(cancel).not.toHaveBeenCalled();
   });
 });
 
