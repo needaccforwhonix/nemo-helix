@@ -10,20 +10,20 @@ import {
   type ReviewPrompt,
   type SuiteRow,
 } from '@agent-hardener/components/hitlTypes';
-import { pollRunForJob } from '@agent-hardener/components/pollRunForJob';
 import {
   currentActivity,
   reconSteps,
   type ReconStep,
 } from '@agent-hardener/components/swarm/swarmModel';
 import { useSwarmEvents } from '@agent-hardener/components/swarm/useSwarmEvents';
+import { useRunForJob } from '@agent-hardener/components/useRunForJob';
 import {
   agentHardenerListRuns,
   useAgentHardenerCreateSynthBenignJob,
 } from '@agent-hardener/generated/api';
 import type { AgentHardenerRun } from '@agent-hardener/generated/schema';
 import { useToast } from '@agent-hardener/host';
-import { CJobTerminalStatuses, getJobRefetchInterval, useLatestAbortController } from '@nemo/common';
+import { CJobTerminalStatuses, getJobRefetchInterval } from '@nemo/common';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 export interface GenerateBenignSuite {
@@ -56,24 +56,8 @@ export const useGenerateBenignSuite = (
 
   // The service-driven job creates its run record shortly after start (linked by job_id); poll for it so we
   // can subscribe to its event stream.
-  const latestPoll = useLatestAbortController();
-  const resolveRun = async (job: string): Promise<void> => {
-    const { signal } = latestPoll.renew();
-    try {
-      const foundRunName = await pollRunForJob(workspace, job, {
-        attempts: 15,
-        intervalMs: 1000,
-        signal,
-      });
-      if (foundRunName) {
-        setRunName(foundRunName);
-      }
-    } catch (error) {
-      if (!signal.aborted) {
-        throw error;
-      }
-    }
-  };
+  const lookup = useRunForJob(workspace, runName ? '' : jobName, { attempts: 15, intervalMs: 1000 });
+  const resolvedRunName = runName || lookup.runName || '';
 
   // Re-attach to a generation already in flight for this manifest.
   //
@@ -107,7 +91,6 @@ export const useGenerateBenignSuite = (
         completedFor.current = '';
         adoptedFor.current = manifestName; // this session supersedes anything we might adopt
         setJobName(job.name);
-        void resolveRun(job.name);
       },
       onError: () => toast.error('Failed to start benign-suite generation.'),
     },
@@ -133,7 +116,7 @@ export const useGenerateBenignSuite = (
 
   // Declared after `terminal` so the event poll can stop with the job; the synth run emits nothing once
   // its job reaches a terminal status.
-  const events = useSwarmEvents(workspace, runName, terminal);
+  const events = useSwarmEvents(workspace, resolvedRunName, terminal);
   const recon = useMemo(() => reconSteps(events), [events]);
   const activity = useMemo(() => currentActivity(events), [events]);
 
@@ -151,7 +134,7 @@ export const useGenerateBenignSuite = (
         data: { spec: { manifest_id: manifestName, driver: 'service' } },
       }),
     active: Boolean(jobName) && !terminal,
-    starting: Boolean(jobName) && !runName,
+    starting: Boolean(jobName) && !resolvedRunName,
     status,
     activity,
     recon,
