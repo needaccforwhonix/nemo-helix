@@ -14,7 +14,7 @@ import {
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { asRecord } from '@studio/util/guards';
 import { toWorkspaceModelRef } from '@studio/util/models';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface LiveTestResult {
   /** What the model actually answered, so a bad score can be read against it. */
@@ -88,6 +88,7 @@ export function useLiveTest() {
   /** Guards against a superseded run overwriting a newer one's state. */
   const runRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const cancel = useCallback(() => {
     runRef.current += 1;

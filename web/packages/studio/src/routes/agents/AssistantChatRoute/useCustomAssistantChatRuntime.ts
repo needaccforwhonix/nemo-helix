@@ -27,7 +27,7 @@ import {
   isAssistantThinkingPart,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
 import { getAssistantCompletedMessageParts } from '@studio/routes/agents/AssistantChatRoute/toolParts';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface CustomAssistantRunContext {
   prompt: string;
@@ -160,6 +160,7 @@ export const useCustomAssistantChatRuntime = ({
   const [isRunning, setIsRunning] = useState(false);
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
   const abortControllerRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortControllerRef.current?.abort(), []);
 
   const setThreadMessages = useCallback((nextMessages: readonly ThreadMessageLike[]) => {
     messagesRef.current = nextMessages;

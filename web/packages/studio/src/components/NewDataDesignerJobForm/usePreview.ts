@@ -8,7 +8,7 @@ import {
   type PreviewRecord,
   streamPreview,
 } from '@studio/components/NewDataDesignerJobForm/previewApi';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 const PREVIEW_PATH_TEMPLATE = '/apis/data-designer/v2/workspaces/:workspace/preview';
 
@@ -66,6 +66,7 @@ export function usePreview({
   const stopPreview = useCallback(() => {
     abortRef.current?.abort();
   }, []);
+  useEffect(() => stopPreview, [stopPreview]);
 
   const appendLogLine = useCallback((line: string) => {
     setPreviewLogs((prev) => (prev ? `${prev}\n${line}` : line));

@@ -55,9 +55,17 @@ export const useGenerateBenignSuite = (
 
   // The service-driven job creates its run record shortly after start (linked by job_id); poll for it so we
   // can subscribe to its event stream.
+  const pollRef = useRef<AbortController | null>(null);
+  useEffect(() => () => pollRef.current?.abort(), []);
   const resolveRun = async (job: string): Promise<void> => {
+    pollRef.current?.abort();
+    const controller = new AbortController();
+    pollRef.current = controller;
     for (let attempt = 0; attempt < 15; attempt++) {
       const { data } = await agentHardenerListRuns(workspace, { sort: '-created_at', page_size: 20 });
+      if (controller.signal.aborted) {
+        return;
+      }
       const run = (data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === job);
       if (run?.name) {
         setRunName(run.name);

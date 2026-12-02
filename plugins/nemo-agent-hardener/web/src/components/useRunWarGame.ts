@@ -5,6 +5,7 @@ import { agentHardenerListRuns, useAgentHardenerCreateJob } from '@agent-hardene
 import type { AgentHardenerRun } from '@agent-hardener/generated/schema';
 import { useToast } from '@agent-hardener/host';
 import { getAgentHardenerRunDetailsRoute, getAgentHardenerRunListRoute } from '@agent-hardener/paths';
+import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 
 // Submit the war-game job for a manifest and open the run it creates. The service-driven job creates its
@@ -13,19 +14,31 @@ import { useNavigate } from 'react-router';
 export const useRunWarGame = (workspace: string) => {
   const navigate = useNavigate();
   const toast = useToast();
+  const pollRef = useRef<AbortController | null>(null);
+  useEffect(() => () => pollRef.current?.abort(), []);
 
   // The worker creates the run record right as the job starts, so we poll the newest runs for the one
   // linked to this job and jump to its Swarm tab the instant it appears. Poll snappily (0.5s) over a wide
   // window (~30s) so slow job starts still land on the run — only fall back to the list if it never shows.
   const openRunForJob = async (jobName: string): Promise<void> => {
+    pollRef.current?.abort();
+    const controller = new AbortController();
+    pollRef.current = controller;
+    const { signal } = controller;
     for (let attempt = 0; attempt < 60; attempt++) {
       const { data } = await agentHardenerListRuns(workspace, { sort: '-created_at', page_size: 20 });
+      if (signal.aborted) {
+        return;
+      }
       const run = (data as AgentHardenerRun[] | undefined)?.find((r) => r.job_id === jobName);
       if (run?.name) {
         navigate(getAgentHardenerRunDetailsRoute(workspace, run.name));
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
+      if (signal.aborted) {
+        return;
+      }
     }
     navigate(getAgentHardenerRunListRoute(workspace));
   };
