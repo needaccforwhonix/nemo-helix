@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import fs from 'fs';
 import { defineConfig, OutputClient, type ConfigExternal } from 'orval';
+import { parse as parseYaml } from 'yaml';
 import {
   DEFAULT_CLIENT,
   DEFAULT_INPUT,
@@ -10,6 +12,7 @@ import {
   serviceConfigs,
 } from './orval/constants';
 import { operationNameOverride } from './orval/operationNameOverride';
+import { streamingOperationIds } from './orval/streamingOperationIds';
 
 const input = process.env.ORVAL_INPUT ?? DEFAULT_INPUT;
 const target = process.env.ORVAL_TARGET ?? DEFAULT_TARGET;
@@ -18,12 +21,9 @@ const client = (process.env.ORVAL_CLIENT as OutputClient) ?? DEFAULT_CLIENT;
 const isZodClient = client === 'zod';
 const servicePath = serviceConfigs[process.env.ORVAL_SERVICE as keyof typeof serviceConfigs]?.path;
 
-const STREAMING_OPERATION_IDS = [
-  'PreviewFunction__route_apis_data_designer_v2_workspaces__workspace__preview_post',
-  'PreviewFunction__route_apis_anonymizer_v2_workspaces__workspace__preview_post',
-  'create_sample_agent_apis_agents_v2_sample_agent_post',
-  'stream_deployment_logs_apis_agents_v2_workspaces__workspace__deployments__name__logs_stream_get',
-];
+const streamingOperations = fs.existsSync(input)
+  ? streamingOperationIds(parseYaml(fs.readFileSync(input, 'utf8')))
+  : [];
 
 const configs = {
   nemoMicroservices: {
@@ -54,7 +54,7 @@ const configs = {
           : undefined,
         operations: !isZodClient
           ? Object.fromEntries(
-              STREAMING_OPERATION_IDS.map((operationId) => [
+              streamingOperations.map((operationId) => [
                 operationId,
                 { mutator: { path: './src/utils/streamFetch.ts', name: 'streamFetch' } },
               ])
