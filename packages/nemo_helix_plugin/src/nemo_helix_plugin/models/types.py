@@ -753,7 +753,7 @@ class UpsertModelProviderRequest(ModelProviderConnection):
 
     @model_validator(mode="after")
     def validate_backend_connection(self) -> Self:
-        self.validate_connection()
+        self.validate_connection(allow_mirrors=True)
         return self
 
     project: str | None = Field(

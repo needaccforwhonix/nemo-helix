@@ -739,11 +739,7 @@ class ModelDeploymentReconciler:
                         workspace=provider_workspace,
                         body=UpsertModelProviderRequest(
                             **(
-                                {
-                                    "backend_config": existing_provider.backend_config.model_copy(
-                                        update={"host_url": host_url}
-                                    )
-                                }
+                                {"backend_config": {"host_url": host_url}}
                                 if existing_provider.backend_config is not None
                                 else {"host_url": host_url}
                             ),

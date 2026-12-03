@@ -25,7 +25,9 @@ Generic HTTP providers accept nested connection settings:
 
 The secret reference and header format are optional. Create the referenced secret before registering the provider. Request defaults, required body/header overrides, model selection, and caller delegation remain top-level provider fields.
 
-Existing providers can continue using top-level `host_url`, `api_key_secret_name`, and `auth_header_format`. Omitted `backend_type` means `generic_http`. Do not populate both legacy fields and `backend_config`; unused legacy fields may be omitted or null. Reads preserve the stored representation. To migrate, move the three connection fields into `backend_config` and update the provider, preserving other configuration you intend to keep.
+Existing clients can continue using top-level `host_url`, `api_key_secret_name`, and `auth_header_format`. Omitted `backend_type` means `generic_http`. Creates accept either legacy or nested configuration, not both populated. Every create/update stores nested configuration; reads expose both forms for compatibility, including for old records that have not yet been updated.
+
+PUT remains a replacement: supply a valid endpoint in at least one form, and preserve other settings you intend to keep. An omitted or null optional secret/header setting is not inherited from storage. When both complete connection configurations are supplied, identical copies are accepted. If they differ and exactly one matches the stored configuration, the changed copy is used. If neither matches, the update is rejected as ambiguous; submit one form instead. Updates of old records migrate storage automatically; reads do not modify storage.
 
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 

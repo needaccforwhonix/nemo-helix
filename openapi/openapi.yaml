@@ -14024,6 +14024,42 @@ components:
       title: CreateModelEntityRequest
       description: Request model for creating a Model Entity.
     CreateModelProviderRequest:
+      anyOf:
+      - properties:
+          host_url:
+            type: string
+            minLength: 1
+        required:
+        - host_url
+      - properties:
+          backend_config:
+            type: object
+            additionalProperties: true
+        required:
+        - backend_config
+      not:
+        anyOf:
+        - properties:
+            host_url:
+              type: string
+          required:
+          - host_url
+        - properties:
+            api_key_secret_name:
+              type: string
+          required:
+          - api_key_secret_name
+        - properties:
+            auth_header_format:
+              type: string
+          required:
+          - auth_header_format
+        properties:
+          backend_config:
+            type: object
+            additionalProperties: true
+        required:
+        - backend_config
       properties:
         backend_type:
           allOf:
@@ -14031,22 +14067,31 @@ components:
           description: Upstream backend integration.
           default: generic_http
         backend_config:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
-          description: Backend connection settings. Cannot be combined with populated
-            legacy HTTP fields.
+          - type: 'null'
+          description: Canonical backend connection settings. Reads also expose legacy
+            HTTP mirrors; creates accept only one representation.
         host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
           title: Host Url
           description: Legacy upstream endpoint URL.
-          type: string
-          maxLength: 2048
         api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
           title: Api Key Secret Name
           description: Reference to an API key secret stored in the Secrets service.
             Create the secret first via secrets API, then pass the secret name here.
-          type: string
-          maxLength: 255
         auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
           title: Auth Header Format
           description: 'Literal header format controlling how the API key secret is
             sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
@@ -14055,8 +14100,6 @@ components:
             allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
             `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
             Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         name:
           type: string
           maxLength: 63
@@ -17023,17 +17066,21 @@ components:
           title: Host Url
           description: Upstream HTTP endpoint URL.
         api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
           title: Api Key Secret Name
           description: Name of a Secrets service secret containing the upstream API
             key.
-          type: string
-          maxLength: 255
         auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
           title: Auth Header Format
           description: 'Literal header format containing <auth_secret>. Defaults to
             ''Authorization: Bearer <auth_secret>''.'
-          type: string
-          maxLength: 1024
       additionalProperties: false
       type: object
       required:
@@ -21132,21 +21179,30 @@ components:
           description: Upstream backend integration.
           default: generic_http
         backend_config:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
-          description: Backend connection settings. Cannot be combined with populated
-            legacy HTTP fields.
+          - type: 'null'
+          description: Canonical backend connection settings. Reads also expose legacy
+            HTTP mirrors; creates accept only one representation.
         host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
           title: Host Url
           description: Legacy network endpoint URL for the model provider
-          type: string
-          maxLength: 2048
         api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
           title: Api Key Secret Name
           description: Reference to the API key stored in Secrets service
-          type: string
-          maxLength: 255
         auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
           title: Auth Header Format
           description: 'Literal header format controlling how the API key secret is
             sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
@@ -21155,8 +21211,6 @@ components:
             allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
             `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
             Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         id:
           type: string
           title: Id
@@ -24947,6 +25001,19 @@ components:
 
         ``null`` explicitly to clear them.'
     UpsertModelProviderRequest:
+      anyOf:
+      - properties:
+          host_url:
+            type: string
+            minLength: 1
+        required:
+        - host_url
+      - properties:
+          backend_config:
+            type: object
+            additionalProperties: true
+        required:
+        - backend_config
       properties:
         backend_type:
           allOf:
@@ -24954,22 +25021,31 @@ components:
           description: Upstream backend integration.
           default: generic_http
         backend_config:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
-          description: Backend connection settings. Cannot be combined with populated
-            legacy HTTP fields.
+          - type: 'null'
+          description: Canonical backend connection settings. Reads also expose legacy
+            HTTP mirrors; creates accept only one representation.
         host_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
           title: Host Url
           description: Legacy upstream endpoint URL.
-          type: string
-          maxLength: 2048
         api_key_secret_name:
+          oneOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
           title: Api Key Secret Name
           description: Reference to an API key secret stored in the Secrets service.
             Create the secret first via secrets API, then pass the secret name here.
-          type: string
-          maxLength: 255
         auth_header_format:
+          oneOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
           title: Auth Header Format
           description: 'Literal header format controlling how the API key secret is
             sent to the upstream. Must contain exactly one `<auth_secret>` placeholder,
@@ -24978,8 +25054,6 @@ components:
             allowed. The legacy `{{ auth_secret }}` spelling is still accepted. Example:
             `''X-Api-Key: <auth_secret>''`. If not set, defaults to `''Authorization:
             Bearer <auth_secret>''`.'
-          type: string
-          maxLength: 1024
         project:
           title: Project
           description: The URN of the project associated with this model provider

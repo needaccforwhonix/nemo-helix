@@ -164,8 +164,11 @@ async def provider_proxy(
     if model_info is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Model provider not found for {workspace}/{name}")
 
-    http_config = model_info.model_provider.http_config
-    if http_config.api_key_secret_name and not model_info.secret_value:
+    # Cache refresh mutates model_info while body/fileset reads await; keep one request snapshot.
+    provider = model_info.model_provider
+    secret_value = model_info.secret_value
+    http_config = provider.http_config
+    if http_config.api_key_secret_name and not secret_value:
         raise_unresolved_provider_secret(workspace, name)
 
     # Check if this specific provider is a mock provider based on name prefix
@@ -173,7 +176,7 @@ async def provider_proxy(
         return await handle_mock_request(
             request=request,
             trailing_uri=trailing_uri,
-            default_extra_headers=model_info.model_provider.default_extra_headers,
+            default_extra_headers=provider.default_extra_headers,
         )
 
     # The body is forwarded as sent, except that fileset image references are inlined, as on the
@@ -193,14 +196,14 @@ async def provider_proxy(
         host_url=http_config.host_url,
         trailing_uri=trailing_uri,
         body=body,
-        auth_token=model_info.secret_value,
+        auth_token=secret_value,
         auth_header_format=http_config.auth_header_format,
-        default_extra_body=model_info.model_provider.default_extra_body,
-        default_extra_headers=model_info.model_provider.default_extra_headers,
-        required_extra_body=model_info.model_provider.required_extra_body,
-        required_extra_headers=model_info.model_provider.required_extra_headers,
+        default_extra_body=provider.default_extra_body,
+        default_extra_headers=provider.default_extra_headers,
+        required_extra_body=provider.required_extra_body,
+        required_extra_headers=provider.required_extra_headers,
     )
-    next_request_info.headers.update(context_headers(model_info.model_provider, request.headers, gateway_seal()))
+    next_request_info.headers.update(context_headers(provider, request.headers, gateway_seal()))
 
     return await proxy_request(
         http_client,

@@ -57,6 +57,15 @@ class ModelProviderInfo:
     secret_refresh_failed_name: str | None = None
     """Secret name the last failed fetch was for; a different name is not held back by the backoff"""
 
+    @property
+    def middleware_provider(self) -> ModelProvider:
+        """Detached legacy-shaped view for the middleware provider contract."""
+        provider = self.model_provider
+        return provider.model_copy(
+            deep=True,
+            update={"backend_config": None, **provider.http_config.model_dump()},
+        )
+
 
 @dataclass
 class ModelEntityInfo:
@@ -85,7 +94,7 @@ class ModelEntityInfo:
     def providers(self) -> list:
         """All provider objects serving this entity (satisfies the ``ModelEntity``
         Protocol's ``providers`` field from ``nemo_helix_plugin.inference_middleware``)."""
-        return [info.model_provider for _, info in self.model_providers]
+        return [info.middleware_provider for _, info in self.model_providers]
 
 
 @dataclass

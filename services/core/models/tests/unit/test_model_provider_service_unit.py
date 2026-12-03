@@ -102,8 +102,10 @@ async def test_migrate_provider_connection_preserves_representation_and_status(m
 
     nested = await service.upsert_model_provider("default", "provider", request)
 
-    assert nested.host_url is None
-    assert nested.api_key_secret_name is None
+    assert nested.host_url == "https://example.com/v1"
+    assert nested.api_key_secret_name == "key"
+    assert entity.host_url is None
+    assert entity.api_key_secret_name is None
     assert nested.backend_config == request.backend_config
     assert nested.status == ModelProviderStatus.READY
     assert entity.model_dump()["backend_config"]["api_key_secret_name"] == "key"
@@ -111,9 +113,57 @@ async def test_migrate_provider_connection_preserves_representation_and_status(m
     legacy = await service.upsert_model_provider(
         "default", "provider", UpsertModelProviderRequest(host_url="https://example.com/v1", api_key_secret_name="key")
     )
-    assert legacy.backend_config is None
+    assert legacy.backend_config == request.backend_config
     assert legacy.host_url == "https://example.com/v1"
     assert legacy.status == ModelProviderStatus.READY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_nested", [False, True])
+@pytest.mark.parametrize("legacy,nested", [("B", "A"), ("A", "B"), ("B", "B")])
+async def test_update_authorizes_resolved_configuration_and_persists_only_nested(
+    mock_entity_client, stored_nested, legacy, nested
+):
+    old = {"host_url": "https://A.example", "api_key_secret_name": "A-key"}
+    fields: dict[str, Any] = {"backend_config": old} if stored_nested else old
+    entity = create_provider_entity(name="provider", workspace="default", **fields)
+    mock_entity_client.get.return_value = entity
+    mock_entity_client.update.side_effect = lambda value: value
+    authorize = AsyncMock()
+    result = await ModelProviderService(mock_entity_client).upsert_model_provider(
+        "default",
+        "provider",
+        UpsertModelProviderRequest.model_validate(
+            {
+                "host_url": f"https://{legacy}.example",
+                "api_key_secret_name": f"{legacy}-key",
+                "backend_config": {"host_url": f"https://{nested}.example", "api_key_secret_name": f"{nested}-key"},
+            }
+        ),
+        authorize_connection=authorize,
+    )
+    assert authorize.await_args is not None
+    connection = authorize.await_args.args[0]
+    assert connection.host_url == "https://B.example"
+    assert connection.api_key_secret_name == "B-key"
+    assert entity.host_url is None and entity.api_key_secret_name is None
+    assert result.host_url == result.backend_config.host_url == "https://B.example"
+
+
+@pytest.mark.asyncio
+async def test_denied_resolved_connection_does_not_mutate_storage(mock_entity_client):
+    entity = create_provider_entity(name="provider", workspace="default", host_url="https://old.example")
+    before = entity.model_dump()
+    mock_entity_client.get.return_value = entity
+    with pytest.raises(PermissionError):
+        await ModelProviderService(mock_entity_client).upsert_model_provider(
+            "default",
+            "provider",
+            UpsertModelProviderRequest(host_url="https://new.example", api_key_secret_name="key"),
+            authorize_connection=AsyncMock(side_effect=PermissionError("denied")),
+        )
+    assert entity.model_dump() == before
+    mock_entity_client.update.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -337,7 +387,8 @@ async def test_upsert_resets_status_to_created_on_host_url_change(
 
     updated = mock_entity_client.update.call_args[0][0]
     assert updated.status == ModelProviderStatus.CREATED
-    assert updated.host_url == "https://api.new.com/v1"
+    assert updated.http_config.host_url == "https://api.new.com/v1"
+    assert updated.host_url is None
 
 
 @pytest.mark.asyncio
@@ -363,7 +414,8 @@ async def test_upsert_resets_status_to_created_on_api_key_change(
 
     updated = mock_entity_client.update.call_args[0][0]
     assert updated.status == ModelProviderStatus.CREATED
-    assert updated.api_key_secret_name == "secret-new"
+    assert updated.http_config.api_key_secret_name == "secret-new"
+    assert updated.api_key_secret_name is None
 
 
 @pytest.mark.asyncio

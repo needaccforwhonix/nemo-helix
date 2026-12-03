@@ -78,7 +78,7 @@ class InferenceMiddlewareCacheAccessorImpl:
         entity_info = self._model_cache.get_from_model_entity(ref.workspace, ref.name)
         if entity_info is None:
             return []
-        return [info.model_provider for _, info in entity_info.model_providers]
+        return entity_info.providers
 
     def get_model_entity(self, model_entity_id: str) -> Any | None:
         """Return the :class:`~nhx.core.inference_gateway.api.model_cache.ModelEntityInfo`
