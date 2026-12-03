@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isAbortError } from '@nemo/common/src/components/AssistantChat/completionUtils';
-import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import type { PreviewRequest } from '@nemo/sdk/generated/anonymizer/schema';
 import {
   streamAnonymizerPreview,
   type PreviewFrame,
 } from '@studio/routes/AnonymizerBuilderRoute/previewApi';
-import { startTransition, useCallback, useState } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 
 const DEFAULT_TEXT_COLUMN = 'text';
 
@@ -60,19 +59,22 @@ export const useAnonymizerPreview = ({
   const [error, setError] = useState<string | undefined>(undefined);
   const [hasRun, setHasRun] = useState(false);
   const [wasStopped, setWasStopped] = useState(false);
-  const latestRun = useLatestAbortController();
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const stopPreview = useCallback(() => {
     if (!isPreviewing) {
       return;
     }
     setWasStopped(true);
-    latestRun.abort();
-  }, [isPreviewing, latestRun]);
+    abortRef.current?.abort();
+  }, [isPreviewing]);
 
   const runPreview = useCallback(async () => {
-    const controller = latestRun.renew();
-    const isCurrent = (): boolean => latestRun.isCurrent(controller);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isCurrent = () => abortRef.current === controller;
 
     const onFrame = (frame: PreviewFrame) => {
       if (!isCurrent()) return;
@@ -132,7 +134,7 @@ export const useAnonymizerPreview = ({
         setIsDownloadingModel(false);
       }
     }
-  }, [latestRun, workspace, accessToken, getRequest]);
+  }, [workspace, accessToken, getRequest]);
 
   return {
     result,

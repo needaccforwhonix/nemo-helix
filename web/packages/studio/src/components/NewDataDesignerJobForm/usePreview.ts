@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { getErrorMessage } from '@nemo/common/src/utils/error';
 import type { DataDesignerConfig } from '@nemo/sdk/generated/data-designer/schema';
 import {
@@ -9,7 +8,7 @@ import {
   type PreviewRecord,
   streamPreview,
 } from '@studio/components/NewDataDesignerJobForm/previewApi';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface UsePreviewOptions {
   workspace: string;
@@ -54,16 +53,22 @@ export function usePreview({
   const [previewError, setPreviewError] = useState<string | undefined>(undefined);
   const [hasPreviewRun, setHasPreviewRun] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
-  const latestRun = useLatestAbortController();
-  const stopPreview = latestRun.abort;
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const stopPreview = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
 
   const appendLogLine = useCallback((line: string) => {
     setPreviewLogs((prev) => (prev ? `${prev}\n${line}` : line));
   }, []);
 
   const runPreview = useCallback(async () => {
-    const controller = latestRun.renew();
-    const isCurrent = () => latestRun.isCurrent(controller);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isCurrent = () => abortRef.current === controller;
 
     const failBeforeStreaming = (message: string) => {
       setPreviewLogs(message);
@@ -131,7 +136,7 @@ export function usePreview({
         setIsPreviewing(false);
       }
     }
-  }, [latestRun, workspace, accessToken, getCurrentConfig, appendLogLine]);
+  }, [workspace, accessToken, getCurrentConfig, appendLogLine]);
 
   return {
     previewLogs,

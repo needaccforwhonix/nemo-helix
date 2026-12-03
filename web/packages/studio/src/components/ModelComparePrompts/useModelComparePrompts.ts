@@ -3,7 +3,6 @@
 
 import type { SubmitUploadType } from '@nemo/common/src/components/UploadModal/types';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
-import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { logger } from '@nemo/common/src/utils/logger';
 import type { FileSampleMethod } from '@nemo/common/src/utils/sampleTextLines';
@@ -59,26 +58,21 @@ export function useModelComparePrompts({
   const [promptKeyAutoDetected, setPromptKeyAutoDetected] = useState(false);
   const { mutateAsync: createCompletion } = useChatCompletion();
 
-  // Monotonic run id. Incremented on invalidation; guards stale writeCell calls.
-  const runIdRef = useRef(0);
   // Aborted when a new run starts, dataset/sampling changes, or the component unmounts.
-  const latestRun = useLatestAbortController();
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const rowCount = fileResult?.rowCount ?? 0;
 
-  const handleFileChange = useCallback(
-    (result: DatasetInputFileResult | null) => {
-      runIdRef.current += 1;
-      latestRun.abort();
-      setFileResult(result);
-      setPromptRows([]);
-      setPromptKeyAutoDetected(result?.keyMapping.promptKey != null);
-      if (result) {
-        setSampleSize(Math.min(DEFAULT_SAMPLE_SIZE, result.rowCount || DEFAULT_SAMPLE_SIZE));
-      }
-    },
-    [latestRun]
-  );
+  const handleFileChange = useCallback((result: DatasetInputFileResult | null) => {
+    abortRef.current?.abort();
+    setFileResult(result);
+    setPromptRows([]);
+    setPromptKeyAutoDetected(result?.keyMapping.promptKey != null);
+    if (result) {
+      setSampleSize(Math.min(DEFAULT_SAMPLE_SIZE, result.rowCount || DEFAULT_SAMPLE_SIZE));
+    }
+  }, []);
 
   // Override the auto-detected prompt column. Updating `keyMapping.promptKey`
   // triggers the row-rebuild effect below; fresh rows clear stale responses.
@@ -121,17 +115,19 @@ export function useModelComparePrompts({
     // Snapshot inputs at start of run; any later change invalidates this run.
     const snapshotPromptRows = promptRows;
     const snapshotActiveModels = activeModels;
-    runIdRef.current += 1;
-    const myRunId = runIdRef.current;
 
-    const runController = latestRun.renew();
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setIsRunning(true);
     clearResponses();
 
     // Writes a single cell's result, but only if this run is still current.
     const writeCell = (sourceIndex: number, modelId: number, result: ResponseResult | null) => {
-      if (runIdRef.current !== myRunId) return;
+      if (controller.signal.aborted) {
+        return;
+      }
       setPromptRows((prev) =>
         prev.map((row) =>
           row.sourceIndex === sourceIndex
@@ -153,7 +149,7 @@ export function useModelComparePrompts({
             workspace: model.modelWorkspace || workspace,
             messages: [{ role: 'user', content: row.prompt }],
             stream: false,
-            signal: runController.signal,
+            signal: controller.signal,
           })
             .then((result) => {
               const totalMs = performance.now() - startTime;
@@ -187,25 +183,26 @@ export function useModelComparePrompts({
     // Run tasks in capped-size batches so we don't flood the gateway.
     try {
       for (let i = 0; i < taskFactories.length; i += INFERENCE_BATCH_SIZE) {
-        if (runController.signal.aborted) break;
+        if (controller.signal.aborted) {
+          break;
+        }
         const batch = taskFactories.slice(i, i + INFERENCE_BATCH_SIZE).map((fn) => fn());
         await Promise.allSettled(batch);
       }
     } finally {
-      if (latestRun.isCurrent(runController)) {
+      if (abortRef.current === controller) {
         setIsRunning(false);
       }
     }
-  }, [models, promptRows, workspace, createCompletion, clearResponses, latestRun]);
+  }, [models, promptRows, workspace, createCompletion, clearResponses]);
 
-  // Cancel an in-flight run without clearing results. Bumping the run id makes
-  // any writes from aborted (rejected) requests no-op, so completed cells keep
-  // their results and still-pending cells stay blank. A later Run clears all.
+  // Cancel an in-flight run without clearing results. Aborting makes writes from
+  // the cancelled requests no-op, so completed cells keep their results and
+  // still-pending cells stay blank. A later Run clears all.
   const cancelRun = useCallback(() => {
-    runIdRef.current += 1;
-    latestRun.abort();
+    abortRef.current?.abort();
     setIsRunning(false);
-  }, [latestRun]);
+  }, []);
 
   const hasPromptKey = fileResult?.keyMapping.promptKey != null;
   const hasAssignedModel = models.some((m) => m.modelURN !== null);
@@ -257,10 +254,9 @@ export function useModelComparePrompts({
   useEffect(() => {
     if (!fileResult?.keyMapping.promptKey || !fileResult.parsedRows?.length) return;
 
-    runIdRef.current += 1;
-    latestRun.abort();
+    abortRef.current?.abort();
     setPromptRows(buildPromptRowsFromParsedRows(fileResult, sampleSize, sampleMethod));
-  }, [fileResult, latestRun, sampleSize, sampleMethod]);
+  }, [fileResult, sampleSize, sampleMethod]);
 
   // Auto-select the agent's matching sample when the user lands on Run Prompts
   // via the agent overlay. Tracks the last-auto-selected agent in a ref so we

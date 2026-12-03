@@ -4,7 +4,6 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2';
-import { useLatestAbortController } from '@nemo/common/src/hooks/useLatestAbortController';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
 import { getEntitiesListWorkspacesQueryKey } from '@nemo/sdk/generated/platform/entity-store';
@@ -14,7 +13,7 @@ import { useOidcBearerToken } from '@studio/providers/auth/useOidcBearerToken';
 import { getWorkspaceDashboardRoute } from '@studio/routes/utils';
 import { streamCreateSampleAgent } from '@studio/routes/WorkspaceDashboardHomeRoute/CreateSampleAgentModal/streamCreateSampleAgent';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { type FC, useState } from 'react';
+import { type FC, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 const MODEL_HELP =
@@ -40,7 +39,8 @@ export const CreateSampleAgentModal: FC<CreateSampleAgentModalProps> = ({
   const { addRecentWorkspace } = useRecentWorkspaces();
 
   const [model, setModel] = useState<string | null>(null);
-  const latestRun = useLatestAbortController();
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const {
     mutate: createSample,
@@ -48,8 +48,10 @@ export const CreateSampleAgentModal: FC<CreateSampleAgentModalProps> = ({
     isPending,
   } = useMutation({
     mutationFn: (selectedModel: string) => {
-      const { signal } = latestRun.renew();
-      return streamCreateSampleAgent({ model: selectedModel }, accessToken, signal);
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      return streamCreateSampleAgent({ model: selectedModel }, accessToken, controller.signal);
     },
     onSuccess: (result) => {
       toast.success(
