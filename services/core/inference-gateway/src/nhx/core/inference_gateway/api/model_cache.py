@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Awaitable, Callable
 
@@ -343,17 +343,21 @@ async def refresh_model_cache(
 
     # Update or add providers from the fetched list
     for model_provider in model_providers:
-        model_info = model_cache.get_from_provider(model_provider.workspace, model_provider.name)
-        if model_info is None:
+        previous = model_cache.get_from_provider(model_provider.workspace, model_provider.name)
+        if previous is None or previous.model_provider.http_config != model_provider.http_config:
             model_info = ModelProviderInfo(model_provider=model_provider)
         else:
-            # Update existing provider with fresh data from API (e.g., served_models may have changed)
-            model_info.model_provider = model_provider
-        await refresh_model_provider_info(
-            model_cache=model_cache,
-            model_info=model_info,
-            client=client,
-        )
+            model_info = replace(previous, model_provider=model_provider)
+        # Fetch off-cache so a new endpoint cannot become visible with the previous credential.
+        await refresh_model_provider_info(model_cache=model_cache, model_info=model_info, client=client)
+        if previous is not None:
+            # Existing model-entity routes reference this object; publish the matching pair without an await.
+            previous.model_provider = model_info.model_provider
+            previous.secret_value = model_info.secret_value
+            previous.secret_value_updated_at = model_info.secret_value_updated_at
+            previous.secret_refresh_failed_at = model_info.secret_refresh_failed_at
+            previous.secret_refresh_failed_name = model_info.secret_refresh_failed_name
+            model_cache.update_model_info(previous)
 
     # Rebuild the entity map only when the provider layer changed since the last cycle. ModelCache
     # owns the signature compute+compare (see rebuild_model_entity_map_if_changed); refresh no longer
@@ -386,6 +390,11 @@ async def refresh_model_provider_info(
     model_provider = model_info.model_provider
 
     api_key_secret_name = model_provider.http_config.api_key_secret_name
+    if not api_key_secret_name:
+        model_info.secret_value = None
+        model_info.secret_value_updated_at = datetime.min
+        model_info.secret_refresh_failed_at = None
+        model_info.secret_refresh_failed_name = None
     secret_value_diff = now - model_info.secret_value_updated_at
     if (
         api_key_secret_name

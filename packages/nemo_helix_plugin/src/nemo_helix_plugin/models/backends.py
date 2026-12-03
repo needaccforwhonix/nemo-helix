@@ -20,7 +20,28 @@ def _connection_schema(schema: dict[str, Any], *, write: bool = False, create: b
     if write:
         schema["anyOf"] = [
             {"required": ["host_url"], "properties": {"host_url": {"type": "string", "minLength": 1}}},
-            {"required": ["backend_config"], "properties": {"backend_config": {"type": "object"}}},
+            {
+                "required": ["backend_config"],
+                "properties": {
+                    "backend_config": {
+                        "type": "object",
+                        "required": ["host_url"],
+                        "properties": {"host_url": {"type": "string", "minLength": 1}},
+                    }
+                },
+            },
+        ]
+    if write and not create:
+        schema["allOf"] = [
+            {
+                "if": {
+                    "anyOf": [
+                        {"required": [name], "properties": {name: {"type": "string"}}}
+                        for name in ("api_key_secret_name", "auth_header_format")
+                    ]
+                },
+                "then": {"required": ["host_url"], "properties": {"host_url": {"type": "string"}}},
+            }
         ]
     if create:
         schema["not"] = {

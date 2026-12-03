@@ -14033,8 +14033,13 @@ components:
         - host_url
       - properties:
           backend_config:
+            properties:
+              host_url:
+                type: string
+                minLength: 1
             type: object
-            additionalProperties: true
+            required:
+            - host_url
         required:
         - backend_config
       not:
@@ -25001,6 +25006,25 @@ components:
 
         ``null`` explicitly to clear them.'
     UpsertModelProviderRequest:
+      allOf:
+      - if:
+          anyOf:
+          - properties:
+              api_key_secret_name:
+                type: string
+            required:
+            - api_key_secret_name
+          - properties:
+              auth_header_format:
+                type: string
+            required:
+            - auth_header_format
+        then:
+          properties:
+            host_url:
+              type: string
+          required:
+          - host_url
       anyOf:
       - properties:
           host_url:
@@ -25010,8 +25034,13 @@ components:
         - host_url
       - properties:
           backend_config:
+            properties:
+              host_url:
+                type: string
+                minLength: 1
             type: object
-            additionalProperties: true
+            required:
+            - host_url
         required:
         - backend_config
       properties:

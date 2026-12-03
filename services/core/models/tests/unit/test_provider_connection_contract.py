@@ -15,6 +15,8 @@ from nhx.core.models.schemas import CreateModelProviderRequest, UpsertModelProvi
         ({"host_url": None, "backend_config": {"host_url": "https://example.com", "api_key_secret_name": None}}, True),
         ({}, False),
         ({"host_url": None, "backend_config": None}, False),
+        ({"backend_config": {"host_url": ""}}, False),
+        ({"api_key_secret_name": "key", "backend_config": {"host_url": "https://example.com"}}, False),
     ],
 )
 def test_published_connection_schema_accepts_null_mirrors_and_requires_endpoint(request_type, connection, valid):

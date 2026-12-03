@@ -706,6 +706,9 @@ class UpsertModelProviderRequest(ModelProviderConnection):
     @model_validator(mode="after")
     def validate_backend_connection(self) -> Self:
         self.validate_connection(allow_mirrors=True)
+        if not (self.backend_config is not None and self.has_legacy_connection):
+            _validate_host_url(self.http_config.host_url)
+            _validate_auth_header_format(self.http_config.auth_header_format)
         return self
 
     project: Optional[str] = Field(
@@ -769,16 +772,6 @@ class UpsertModelProviderRequest(ModelProviderConnection):
             "context is refused. Left unset, an update keeps the provider's current setting."
         ),
     )
-
-    @field_validator("auth_header_format")
-    @classmethod
-    def validate_auth_header_format(cls, v: str | None) -> str | None:
-        return _validate_auth_header_format(v)
-
-    @field_validator("host_url")
-    @classmethod
-    def validate_host_url(cls, v: str | None) -> str | None:
-        return _validate_host_url(v) if v is not None else None
 
 
 class UpdateModelProviderStatusRequest(BaseModel):

@@ -88,15 +88,19 @@ async def test_nested_provider_persists_and_round_trips(model_provider_service):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operator", ["$eq", "$like"])
-async def test_host_filter_matches_both_representations_before_pagination(model_provider_service, operator):
+async def test_host_filter_matches_both_representations_before_pagination(
+    model_provider_service, client_context, operator
+):
     for name, nested in [("flat-provider", False), ("nested-provider", True), ("other-provider", True)]:
         connection = {"host_url": "https://other.example" if name == "other-provider" else "https://same.example/v1"}
-        await model_provider_service.create_model_provider(
-            CreateModelProviderRequest.model_validate(
-                {"name": name, **({"backend_config": connection} if nested else connection)}
-            ),
-            "default",
+        await client_context.entity_client.create(
+            ModelProviderEntity(
+                name=name, workspace="default", **({"backend_config": connection} if nested else connection)
+            )
         )
+        stored = await client_context.entity_client.get(ModelProviderEntity, name=name, workspace="default")
+        assert (stored.backend_config is not None) is nested
+        assert (stored.host_url is None) is nested
     value = "https://same.example/v1" if operator == "$eq" else "%same.example%"
     operation = ModelProviderFilter.translate_operation(
         parse_json_filter('{"host_url": {"' + operator + '": "' + value + '"}}')
