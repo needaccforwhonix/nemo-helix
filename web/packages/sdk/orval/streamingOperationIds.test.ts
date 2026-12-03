@@ -30,6 +30,32 @@ describe('streamingOperationIds', () => {
     expect(streamingOperationIds(spec)).toEqual(['preview_post', 'logs_stream_get']);
   });
 
+  it('skips streams on error responses and success responses that also offer JSON', () => {
+    const spec = {
+      paths: {
+        '/negotiated': {
+          get: {
+            operationId: 'negotiated_get',
+            responses: {
+              '200': { content: { 'application/json': {}, 'text/event-stream': {} } },
+            },
+          },
+        },
+        '/errors': {
+          get: {
+            operationId: 'errors_get',
+            responses: {
+              '200': { content: { 'application/json': {} } },
+              '500': { content: { 'application/x-ndjson': {} } },
+            },
+          },
+        },
+      },
+    };
+
+    expect(streamingOperationIds(spec)).toEqual([]);
+  });
+
   it('returns nothing for a spec without paths', () => {
     expect(streamingOperationIds({})).toEqual([]);
     expect(streamingOperationIds(null)).toEqual([]);

@@ -136,6 +136,10 @@ const sseResponse = (body: string): Response => {
 };
 
 describe('streamSse', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('emits one event per data block and tracks ids', async () => {
     const body = 'id: 6\ndata: {"m":1}\n\n: keepalive\n\nid: 11\ndata: {"m":2}\n\n';
     const connect = vi.fn<SseConnect>(async () => sseResponse(body));
@@ -190,6 +194,29 @@ describe('streamSse', () => {
     });
 
     expect(connect.mock.calls[0]?.[0]['Last-Event-ID']).toBe('40');
+  });
+
+  it('reports each successful connect but not a failed one', async () => {
+    vi.useFakeTimers();
+    const connect = vi
+      .fn<SseConnect>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(sseResponse('id: 1\ndata: {"m":1}\n\n'));
+    const onOpen = vi.fn();
+    const onError = vi.fn();
+
+    const controller = new AbortController();
+    const run = streamSse(connect, {
+      signal: controller.signal,
+      onOpen,
+      onError,
+      onEvent: () => controller.abort(),
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await run;
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry on a fatal 4xx status', async () => {

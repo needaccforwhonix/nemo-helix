@@ -2,26 +2,39 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema';
+import type { HelixJobLog } from '@nemo/sdk/generated/platform/schema';
 import { DeploymentLogsView } from '@studio/routes/agents/AgentDetailRoute/DeploymentLogsView';
 import { type SseConnect, streamSse, type StreamSseOptions } from '@studio/util/sseStream';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { MemoryRouter } from 'react-router';
 
 const mocks = vi.hoisted(() => ({
   agentsStreamDeploymentLogs: vi.fn(),
   loggerWarn: vi.fn(),
+  logViewerLogs: [] as HelixJobLog[][],
   streamSse: vi.fn(),
   useAgentsGetDeployment: vi.fn(),
   useAgentsGetDeploymentLogs: vi.fn(),
 }));
 
 vi.mock('@nemo/common/src/components/LogViewer', () => ({
-  LogViewer: ({ logStatus, emptyMessage }: { logStatus?: string; emptyMessage?: string }) => (
-    <div data-testid="log-viewer" data-log-status={logStatus ?? 'none'}>
-      {emptyMessage}
-    </div>
-  ),
+  LogViewer: ({
+    logs,
+    logStatus,
+    emptyMessage,
+  }: {
+    logs: HelixJobLog[];
+    logStatus?: string;
+    emptyMessage?: string;
+  }) => {
+    mocks.logViewerLogs.push(logs);
+    return (
+      <div data-testid="log-viewer" data-log-status={logStatus ?? 'none'}>
+        {emptyMessage}
+      </div>
+    );
+  },
 }));
 
 vi.mock('@nemo/common/src/utils/logger', () => ({
@@ -56,9 +69,12 @@ const renderView = (props: Partial<ComponentProps<typeof DeploymentLogsView>> = 
     </MemoryRouter>
   );
 
+const streamOptions = () => vi.mocked(streamSse).mock.calls.at(-1)?.[1] as StreamSseOptions;
+
 describe('DeploymentLogsView', () => {
   beforeEach(() => {
     mocks.loggerWarn.mockReset();
+    mocks.logViewerLogs.length = 0;
     mocks.streamSse.mockReset();
     mocks.streamSse.mockResolvedValue(undefined);
     mocks.useAgentsGetDeployment.mockReset();
@@ -88,13 +104,54 @@ describe('DeploymentLogsView', () => {
     expect(vi.mocked(streamSse).mock.calls[0]?.[1].initialLastEventId).toBe('7');
   });
 
-  it('badges the log as live while the stream is open', async () => {
+  it('badges the log as live only once the stream opens', async () => {
     mocks.streamSse.mockReturnValue(new Promise(() => {}));
 
     renderView();
 
     await waitFor(() => expect(streamSse).toHaveBeenCalled());
+    expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-log-status', 'none');
+
+    act(() => {
+      streamOptions().onOpen?.();
+    });
+
     expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-log-status', 'live');
+  });
+
+  it('drops the live badge while reconnecting and restores it when the stream reopens', async () => {
+    mocks.streamSse.mockReturnValue(new Promise(() => {}));
+
+    renderView();
+    await waitFor(() => expect(streamSse).toHaveBeenCalled());
+    act(() => {
+      streamOptions().onOpen?.();
+    });
+
+    act(() => {
+      streamOptions().onError?.(new Error('Auth discovery timed out'));
+    });
+    expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-log-status', 'none');
+
+    act(() => {
+      streamOptions().onOpen?.();
+    });
+    expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-log-status', 'live');
+  });
+
+  it('appends streamed lines and skips malformed events', async () => {
+    mocks.streamSse.mockReturnValue(new Promise(() => {}));
+
+    renderView();
+    await waitFor(() => expect(streamSse).toHaveBeenCalled());
+
+    act(() => {
+      streamOptions().onEvent({ data: '{"timestamp":"t1","message":"first"}' });
+      streamOptions().onEvent({ data: 'not json' });
+      streamOptions().onEvent({ data: '{"message":7}' });
+    });
+
+    expect(mocks.logViewerLogs.at(-1)?.map((line) => line.message)).toEqual(['first']);
   });
 
   it.each(['failed', 'deleting'] as const)(
@@ -109,6 +166,9 @@ describe('DeploymentLogsView', () => {
       renderView({ deployment: { ...deployment, status } });
 
       await waitFor(() => expect(streamSse).toHaveBeenCalled());
+      act(() => {
+        streamOptions().onOpen?.();
+      });
       expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-log-status', 'ended');
     }
   );
@@ -138,6 +198,7 @@ describe('DeploymentLogsView', () => {
 
   it('drops the live badge once the stream gives up, e.g. on a 401', async () => {
     mocks.streamSse.mockImplementation(async (_connect: SseConnect, options: StreamSseOptions) => {
+      options.onOpen?.();
       options.onError?.(new Error('SSE request failed: 401'));
     });
 

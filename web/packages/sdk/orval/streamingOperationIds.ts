@@ -5,15 +5,24 @@ import { isRecord } from './utils';
 
 const STREAMING_MEDIA_TYPES = new Set(['application/x-ndjson', 'text/event-stream']);
 
+const isSuccessStatus = (status: string): boolean => /^2\d\d$/.test(status);
+
+const streamsOnly = (response: unknown): boolean => {
+  if (!isRecord(response) || !isRecord(response.content)) {
+    return false;
+  }
+  const mediaTypes = Object.keys(response.content);
+  return (
+    mediaTypes.length > 0 && mediaTypes.every((mediaType) => STREAMING_MEDIA_TYPES.has(mediaType))
+  );
+};
+
 const isStreamingOperation = (operation: unknown): boolean => {
   if (!isRecord(operation) || !isRecord(operation.responses)) {
     return false;
   }
-  return Object.values(operation.responses).some(
-    (response) =>
-      isRecord(response) &&
-      isRecord(response.content) &&
-      Object.keys(response.content).some((mediaType) => STREAMING_MEDIA_TYPES.has(mediaType))
+  return Object.entries(operation.responses).some(
+    ([status, response]) => isSuccessStatus(status) && streamsOnly(response)
   );
 };
 

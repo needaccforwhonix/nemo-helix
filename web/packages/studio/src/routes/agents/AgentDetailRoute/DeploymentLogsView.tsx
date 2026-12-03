@@ -14,6 +14,7 @@ import type { AgentDeployment, AgentDeploymentStatus } from '@nemo/sdk/generated
 import type { HelixJobLog } from '@nemo/sdk/generated/platform/schema';
 import { Block, Stack, Text } from '@nvidia/foundations-react-core';
 import { useOidcBearerToken } from '@studio/providers/auth/useOidcBearerToken';
+import { asRecord } from '@studio/util/guards';
 import { streamSse } from '@studio/util/sseStream';
 import { type FC, useEffect, useMemo, useState } from 'react';
 
@@ -49,6 +50,20 @@ interface LogsForDeploymentProps {
 const TAIL_LINES = 500;
 const MAX_STREAMED_LINES = 5000;
 const NO_LOGS_MESSAGE = 'No logs are available. The deployment failed before writing any output.';
+
+const parseLogLine = (data: string): HelixJobLog | undefined => {
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  const line = asRecord(decoded);
+  if (typeof line?.timestamp !== 'string' || typeof line.message !== 'string') {
+    return undefined;
+  }
+  return { timestamp: line.timestamp, message: line.message, job: '', job_step: '', job_task: '' };
+};
 
 interface FailedDeploymentMessageProps {
   workspace: string;
@@ -95,8 +110,7 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentNa
   );
 
   const [streamedLines, setStreamedLines] = useState<HelixJobLog[]>([]);
-  // streamSse gives up on non-retryable responses (e.g. 401/403); the log is no longer live then.
-  const [streamStopped, setStreamStopped] = useState(false);
+  const [isStreamOpen, setIsStreamOpen] = useState(false);
 
   const accessToken = useOidcBearerToken();
   const tailOffset = data?.next_offset;
@@ -111,7 +125,6 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentNa
   useEffect(() => {
     if (!deploymentName || isLoading) return;
     const controller = new AbortController();
-    setStreamStopped(false);
     void streamSse(
       (headers, signal) =>
         agentsStreamDeploymentLogs(
@@ -125,29 +138,29 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentNa
       {
         signal: controller.signal,
         initialLastEventId: tailOffset != null ? String(tailOffset) : undefined,
+        onOpen: () => setIsStreamOpen(true),
         onEvent: (event) => {
-          try {
-            const parsed = JSON.parse(event.data) as HelixJobLog;
-            setStreamedLines((prev) => {
-              const next = [...prev, parsed];
-              return next.length > MAX_STREAMED_LINES
-                ? next.slice(next.length - MAX_STREAMED_LINES)
-                : next;
-            });
-          } catch {
-            // ignore malformed lines
+          const line = parseLogLine(event.data);
+          if (!line) {
+            return;
           }
+          setStreamedLines((prev) => {
+            const next = [...prev, line];
+            return next.length > MAX_STREAMED_LINES
+              ? next.slice(next.length - MAX_STREAMED_LINES)
+              : next;
+          });
         },
         onError: (err) => {
+          setIsStreamOpen(false);
           logger.warn(`Log stream interrupted for deployment ${deploymentName}; retrying`, err);
         },
       }
-    ).then(() => {
-      if (!controller.signal.aborted) {
-        setStreamStopped(true);
-      }
-    });
-    return () => controller.abort();
+    );
+    return () => {
+      controller.abort();
+      setIsStreamOpen(false);
+    };
   }, [workspace, deploymentName, accessToken, isLoading, tailOffset]);
 
   const logs = useMemo<HelixJobLog[]>(() => {
@@ -173,7 +186,7 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentNa
       isLoading={isLoading && logs.length === 0}
       // The server keeps the SSE open for failed/deleting deployments, so the status decides.
       logStatus={
-        streamStopped ? undefined : status === 'failed' || status === 'deleting' ? 'ended' : 'live'
+        isStreamOpen ? (status === 'failed' || status === 'deleting' ? 'ended' : 'live') : undefined
       }
       downloadFilename={`${deploymentName}.log`}
       rows={40}

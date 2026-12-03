@@ -196,9 +196,7 @@ export function useModelComparePrompts({
     }
   }, [models, promptRows, workspace, createCompletion, clearResponses]);
 
-  // Cancel an in-flight run without clearing results. Aborting makes writes from
-  // the cancelled requests no-op, so completed cells keep their results and
-  // still-pending cells stay blank. A later Run clears all.
+  // Keeps finished cells; a later Run clears all.
   const cancelRun = useCallback(() => {
     abortRef.current?.abort();
     setIsRunning(false);

@@ -23,6 +23,7 @@ export type SseConnect = (
 export interface StreamSseOptions {
   signal: AbortSignal;
   onEvent: (event: SseEvent) => void;
+  onOpen?: () => void;
   onError?: (error: unknown) => void;
   // Sent as Last-Event-ID on the *first* connect so the server resumes from a
   // known cursor (e.g. the end of an initial REST tail) instead of EOF.
@@ -117,7 +118,7 @@ const abortableDelay = (ms: number, signal: AbortSignal): Promise<void> =>
   });
 
 export const streamSse = async (connect: SseConnect, options: StreamSseOptions): Promise<void> => {
-  const { signal, onEvent, onError, initialLastEventId } = options;
+  const { signal, onEvent, onOpen, onError, initialLastEventId } = options;
   let lastEventId: string | undefined = initialLastEventId;
   let retryMs = INITIAL_RETRY_MS;
 
@@ -139,6 +140,7 @@ export const streamSse = async (connect: SseConnect, options: StreamSseOptions):
         throw err;
       }
       retryMs = INITIAL_RETRY_MS; // reset backoff on successful connect
+      onOpen?.();
 
       await readSseStream(response.body, (event) => {
         if (event.id !== undefined) {

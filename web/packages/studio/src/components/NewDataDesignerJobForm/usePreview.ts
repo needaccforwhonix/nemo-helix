@@ -104,7 +104,9 @@ export function usePreview({
     try {
       await streamPreview(workspace, { config, num_records: 10 }, accessToken, signal, {
         onLog: (line) => {
-          if (isCurrent()) appendLogLine(line);
+          if (isCurrent()) {
+            appendLogLine(line);
+          }
         },
         onStatus: (message) => {
           if (!isCurrent()) {
@@ -115,10 +117,14 @@ export function usePreview({
           );
         },
         onRecords: (records) => {
-          if (isCurrent()) setPreviewRecords(records);
+          if (isCurrent()) {
+            setPreviewRecords(records);
+          }
         },
         onError: (message) => {
-          if (isCurrent()) setPreviewError(message);
+          if (isCurrent()) {
+            setPreviewError(message);
+          }
         },
       });
     } catch (err) {
