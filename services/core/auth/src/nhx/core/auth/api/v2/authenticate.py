@@ -329,7 +329,7 @@ def _response_from_resolved(resolved: ResolvedBearerToken) -> AuthenticateRespon
         groups=principal.groups,
         scopes=resolved.scopes,
         jti=jti if isinstance(jti, str) and jti else None,
-        token_kind=resolved.token_kind,
+        token_kind="oidc_access_token" if resolved.token_kind == "helix_user_access_token" else resolved.token_kind,
         on_behalf_of=principal.on_behalf_of,
         on_behalf_of_email=principal.on_behalf_of_email,
         on_behalf_of_groups=list(principal.on_behalf_of_groups or []),

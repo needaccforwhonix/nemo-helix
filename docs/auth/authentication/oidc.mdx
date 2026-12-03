@@ -40,13 +40,13 @@ Public clients use direct identity-provider sessions by default. The CLI obtains
 and refreshes its provider tokens without routing them through NeMo Helix.
 
 Set `public_client.server_side_sessions: true` when the public client should use
-the NeMo Helix login broker instead. The client remains public and does not gain
-a client secret; NeMo Helix completes Authorization Code + PKCE, stores the
-provider refresh token in encrypted account credentials, and returns an opaque
-refresh handle to the CLI.
+the NeMo Helix login broker. The client remains public. Helix completes
+Authorization Code + PKCE and issues its own CLI credentials.
 
 ```yaml
 auth:
+  token_signing:
+    private_key_file: "/etc/nhx/token-signing/private-key.pem"
   oidc:
     public_client:
       client_id: "your-public-client-id"
@@ -60,9 +60,49 @@ auth:
 Create the session encryption key and inject it before setting
 `server_side_sessions`. See
 [Deployment Secrets](/documentation/access-control/deployment/deployment-secrets).
-The environment variable must come from a deployment secret, not from the
-platform ConfigMap. Studio does not use the login broker yet, so deployments
-that serve Studio must leave this option disabled.
+Supply the environment variable through a deployment secret. Studio uses an
+HTTP-only session cookie when a brokered profile is selected. ID-token browser
+sign-in also uses a temporary state cookie named `__nhx_oidc_login`. Set
+`auth.oidc.server_sessions.login_state_cookie_name` to override its name.
+Helix clears it on successful sign-in, and it expires after ten minutes.
+Use a `__Host-` name if you want browsers to enforce host-only cookie rules.
+
+### Choose which provider token the broker validates
+
+Set `bearer_token_source: id_token` on the confidential profile or on a public
+profile with `server_side_sessions: true`. Include `openid` in the profile's
+scopes and configure `auth.token_signing.private_key_file` with a mounted RSA
+signing key. The broker checks the ID token's signature, issuer, expiry,
+and sign-in nonce. The audience must include the sign-in client ID and may
+also include the configured service audience. If the token includes
+`azp` or `client_id`, each claim must match the sign-in client ID. For example, an IdP can
+return service roles under the configured `groups_claim`, and Helix role bindings
+can map those roles to permissions in this installation.
+
+Use `bearer_token_source: access_token` (the default) for providers that issue
+access tokens for the Helix API. The broker carries the granted API scopes into
+the Helix access token and caps its lifetime at the provider grant's expiration.
+
+With either setting, the brokered CLI receives a Helix-signed access token and an
+opaque refresh handle. Configure the RSA signing key for both settings. An access
+token lasts up to five minutes, and refresh handles rotate within an eight-hour
+sign-in window. In ID-token mode, Helix uses the identity and roles recorded at
+sign-in. In access-token mode, Helix can renew the provider grant with a refresh
+token kept encrypted on the server. Without one, the sign-in no longer grants
+access once the provider access token expires. Provider tokens stay server-side
+in both modes.
+
+A public profile with `server_side_sessions: false` can send its configured
+`bearer_token_source` to the Helix API directly. Choose `access_token` for API
+grants or opt in to `id_token` for a signed ID token issued to that public
+client. Helix uses role bindings for the ID-token path. If a confidential
+profile is also configured, a direct access token must identify the public
+client in its validated claims.
+
+Discovery advertises the configured source for direct public clients and
+`access_token` for brokered profiles. Brokered clients receive a Helix-issued
+token in that response field. Upgrade older clients before enabling direct
+ID-token authentication.
 
 ## Step-by-Step Configuration
 
@@ -126,6 +166,8 @@ Configure the OAuth scopes requested during CLI and Studio login:
 
 ```yaml
 auth:
+  token_signing:
+    private_key_file: "/etc/nhx/token-signing/private-key.pem"
   oidc:
     public_client:
       client_id: "your-public-client-id"

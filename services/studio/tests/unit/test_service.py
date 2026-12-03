@@ -571,19 +571,43 @@ class TestStudioConfigEnvReplacements:
         assert "STUDIO_UI_VITE_TELEMETRY_ENABLED" in replacements
         assert replacements["STUDIO_UI_VITE_TELEMETRY_ENABLED"] == "true"
 
-    def test_env_replacements_publishes_oidc_bearer_token_source(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that Studio receives the configured OIDC bearer token source."""
+    @pytest.mark.parametrize(
+        ("source", "server_sessions", "expected"),
+        [
+            ("access_token", False, "access_token"),
+            ("id_token", False, "id_token"),
+            ("id_token", True, "access_token"),
+            ("id_token", "false", "id_token"),
+        ],
+    )
+    def test_env_replacements_publishes_oidc_bearer_token_source(
+        self, monkeypatch: pytest.MonkeyPatch, source: str, server_sessions: bool | str, expected: str
+    ):
         from nhx.common import config as common_config
 
         monkeypatch.setattr(
             common_config.Configuration,
             "get_global_settings_from_env",
-            lambda: {"auth": {"oidc": {"public_client": {"bearer_token_source": "access_token"}}}},
+            lambda: {
+                "auth": {
+                    "oidc": {
+                        "enabled": True,
+                        "issuer": "https://idp.example.com",
+                        "audience": "helix",
+                        "public_client": {
+                            "client_id": "studio",
+                            "bearer_token_source": source,
+                            "server_side_sessions": server_sessions,
+                        },
+                        "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
+                    }
+                }
+            },
         )
 
         replacements = StudioConfig().env_replacements
 
-        assert replacements["STUDIO_UI_VITE_AUTH_BEARER_TOKEN_SOURCE"] == "access_token"
+        assert replacements["STUDIO_UI_VITE_AUTH_BEARER_TOKEN_SOURCE"] == expected
 
     def test_env_replacements_empty_global_setting_falls_back_to_config_field(self, monkeypatch: pytest.MonkeyPatch):
         """Empty global settings do not block an explicit StudioConfig field override."""

@@ -27,13 +27,10 @@ _WEB_SESSION_ACCESS_TOKEN_TTL_SECONDS = 60
 
 
 def web_sessions_enabled(config: AuthConfig) -> bool:
-    public_client = config.oidc.public_client
-    return config.oidc.confidential_client is not None or (
-        public_client is not None and public_client.server_side_sessions
-    )
+    return config.oidc.brokered_login_enabled
 
 
-def _principal_from_record(record: AccountCredentialRecord) -> Principal | None:
+def principal_from_record(record: AccountCredentialRecord) -> Principal | None:
     principal_id = record.public_metadata.get("principal_id")
     email = record.public_metadata.get("email")
     groups = record.public_metadata.get("groups")
@@ -69,7 +66,7 @@ async def resolve_web_session(
     record = await credential_store.get_active("web_session", session_id)
     if record is None:
         return None
-    return _principal_from_record(record)
+    return principal_from_record(record)
 
 
 async def mint_web_session_access_token(

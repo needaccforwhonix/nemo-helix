@@ -137,6 +137,29 @@ async def test_discovery_advertises_self_contained_public_and_confidential_clien
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("server_side_sessions", "expected"), [(False, "id_token"), (True, "access_token")])
+async def test_discovery_advertises_id_token_only_for_a_direct_public_client(
+    server_side_sessions: bool, expected: str
+) -> None:
+    _set_config(
+        OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            issuer="https://sso.example.com",
+            public_client=_public_client(bearer_token_source="id_token", server_side_sessions=server_side_sessions),
+            confidential_client=_confidential_client(bearer_token_source="id_token"),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="NHX_AUTH_SESSION_ENCRYPTION_KEY"),
+        )
+    )
+    result = await get_auth_discovery()
+    assert result.oidc is not None
+    assert [(client.name, client.bearer_token_source) for client in result.oidc.clients] == [
+        ("public", expected),
+        ("confidential", "access_token"),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("public", "confidential", "expected_name"),
     [

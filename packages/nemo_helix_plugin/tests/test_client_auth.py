@@ -399,11 +399,11 @@ def _public_discovery_config(
     )
 
 
-@pytest.mark.parametrize("source", ["id_token", "refresh_token"])
+@pytest.mark.parametrize("source", ["refresh_token", None])
 def test_sdk_rejects_unsupported_bearer_sources(source: object) -> None:
     from nemo_helix_plugin.client.oidc import parse_bearer_token_source
 
-    with pytest.raises(ValueError, match="ID-token API bearers are no longer supported"):
+    with pytest.raises(ValueError, match="bearer_token_source"):
         parse_bearer_token_source(source)
 
 

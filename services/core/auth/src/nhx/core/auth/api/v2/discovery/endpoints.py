@@ -123,7 +123,6 @@ def _advertised_clients(oidc: OIDCConfig, discovery: dict[str, object]) -> list[
                     client_id=public.client_id,
                     default=True,
                     server_side_sessions=True,
-                    bearer_token_source=public.bearer_token_source,
                     default_scopes=public.default_scopes,
                     scope_prefix=public.scope_prefix,
                     authorization_start_endpoint=f"{advertised_base_url}/apis/auth/v2/authorize?client=public",
@@ -156,7 +155,6 @@ def _advertised_clients(oidc: OIDCConfig, discovery: dict[str, object]) -> list[
                 default=public is None,
                 authorization_start_endpoint=f"{advertised_base_url}/apis/auth/v2/authorize",
                 broker_token_endpoint=f"{advertised_base_url}/apis/auth/v2/token",
-                bearer_token_source=confidential.bearer_token_source,
                 default_scopes=confidential.default_scopes,
                 scope_prefix=confidential.scope_prefix,
             )

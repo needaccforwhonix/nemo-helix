@@ -150,7 +150,10 @@ async def test_versioned_update_replaces_encrypted_payload(session_maker) -> Non
 
 
 @pytest.mark.asyncio
-async def test_rotate_active_replaces_handle_and_rejects_old_handle(session_maker) -> None:
+@pytest.mark.parametrize("encrypted_payload", ["encrypted-provider-refresh", None])
+async def test_rotate_active_replaces_handle_and_rejects_old_handle(
+    session_maker, encrypted_payload: str | None
+) -> None:
     identity = await _identity(session_maker)
     store = AccountCredentialStore(session_maker)
     created = await store.create(
@@ -158,7 +161,7 @@ async def test_rotate_active_replaces_handle_and_rejects_old_handle(session_make
         handle="old-refresh-handle",
         owner_account_id=identity.account_id,
         account_identity_id=identity.identity_id,
-        encrypted_payload="first",
+        encrypted_payload=encrypted_payload,
         public_metadata={"oidc_client": "confidential"},
     )
 
@@ -167,13 +170,12 @@ async def test_rotate_active_replaces_handle_and_rejects_old_handle(session_make
         new_handle="new-refresh-handle",
         expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
         public_metadata=created.public_metadata,
-        encrypted_payload="second",
     )
 
     assert rotated is not None
     assert rotated.id != created.id
     assert rotated.db_version == 1
-    assert rotated.encrypted_payload == "second"
+    assert rotated.encrypted_payload == encrypted_payload
     assert await store.get_active("broker_refresh", "old-refresh-handle") is None
     assert await store.get_active("broker_refresh", "new-refresh-handle") == rotated
 

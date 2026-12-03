@@ -185,7 +185,7 @@ def _authenticate_public_client(
     tokens = TokenSet.from_access_token(
         token,
         token_response.refresh_token,
-        expires_in=token_response.expires_in,
+        expires_in=token_response.expires_in if token_response.bearer_token_source == "access_token" else None,
     )
     return OIDCLoginResult(
         access_token=token,

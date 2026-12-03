@@ -33,8 +33,13 @@ describe('selectOidcBearerToken', () => {
     expect(selectOidcBearerToken(createUser(), 'access_token')).toBe('access-token');
   });
 
-  it.each(['id_token', 'refresh_token'])('rejects the unsupported source %s', (source) => {
-    expect(selectOidcBearerToken(createUser(), source)).toBeUndefined();
+  it('selects the ID token when configured and requires that token', () => {
+    expect(selectOidcBearerToken(createUser(), 'id_token')).toBe('id-token');
+    expect(selectOidcBearerToken(createUser({ idToken: '' }), 'id_token')).toBeUndefined();
+  });
+
+  it('rejects an unsupported source', () => {
+    expect(selectOidcBearerToken(createUser(), 'refresh_token')).toBeUndefined();
   });
 
   it('does not fall back to an ID token when the access token is missing', () => {
@@ -77,7 +82,7 @@ describe('getStoredOidcBearerToken', () => {
         configuredSource: 'id_token',
         storage: oidcStorage,
       })
-    ).toBeUndefined();
+    ).toBe('id-token');
   });
 
   it('removes malformed storage and reports it without exposing the value', () => {

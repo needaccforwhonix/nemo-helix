@@ -40,7 +40,7 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
 )
 from nhx.core.auth.app.access_keys import get_access_key_registry
 from nhx.core.auth.oidc_broker.routes import get_credential_store
-from nhx.core.auth.oidc_broker.web_session import _principal_from_record
+from nhx.core.auth.oidc_broker.web_session import principal_from_record
 from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialStore
 
 
@@ -392,7 +392,7 @@ def test_web_session_without_session_version_is_rejected():
     record = _web_session_record()
     del record.public_metadata["session_version"]
 
-    assert _principal_from_record(record) is None
+    assert principal_from_record(record) is None
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])

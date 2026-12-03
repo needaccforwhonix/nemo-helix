@@ -10,7 +10,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from nhx.common.config import Configuration, create_service_config_class
+from nhx.common.config import AuthConfig, Configuration, create_service_config_class
 from nhx.studio.env_mappings import ENV_MAPPINGS
 from pydantic import BaseModel, Field
 
@@ -157,7 +157,12 @@ class StudioConfig(create_service_config_class("studio")):  # type: ignore[misc]
         replacements: dict[str, str] = {}
 
         for mapping in ENV_MAPPINGS:
-            value = self._resolve_config_path(mapping.config_path) if mapping.config_path else None
+            if mapping.config_path == "auth.oidc.public_client.bearer_token_source":
+                auth = Configuration.global_settings_to_service_config(self.global_settings, AuthConfig)
+                public = auth.oidc.public_client
+                value = public.bearer_token_source if public is not None and not public.server_side_sessions else None
+            else:
+                value = self._resolve_config_path(mapping.config_path) if mapping.config_path else None
 
             if mapping.env_var:
                 value = os.environ.get(mapping.env_var, "").strip() or None

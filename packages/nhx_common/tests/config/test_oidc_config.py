@@ -4,9 +4,9 @@
 import pytest
 from nhx.common.config.base import (
     AuthConfig,
-    OIDCConfidentialClientConfig,
     OIDCConfig,
     OIDCPublicClientConfig,
+    OIDCServerSessionsConfig,
 )
 from pydantic import ValidationError
 
@@ -15,19 +15,10 @@ def test_oidc_bearer_token_source_defaults_to_access_token() -> None:
     assert OIDCPublicClientConfig(client_id="public").bearer_token_source == "access_token"
 
 
-@pytest.mark.parametrize("client_config_type", [OIDCPublicClientConfig, OIDCConfidentialClientConfig])
-def test_oidc_bearer_token_source_rejects_id_token(
-    client_config_type: type[OIDCPublicClientConfig | OIDCConfidentialClientConfig],
-) -> None:
-    with pytest.raises(ValidationError, match="bearer_token_source"):
-        client_config_type.model_validate(
-            {
-                "client_id": "client",
-                "client_secret_env_var": "OIDC_CLIENT_SECRET",
-                "login_redirect_uri": "https://helix.example/apis/auth/v2/login/callback",
-                "bearer_token_source": "id_token",
-            }
-        )
+def test_public_id_token_source_allows_direct_sign_in() -> None:
+    client = OIDCPublicClientConfig(client_id="public", bearer_token_source="id_token")
+    assert not client.server_side_sessions
+    assert client.bearer_token_source == "id_token"
 
 
 def test_oidc_bearer_token_source_rejects_unknown_values() -> None:
@@ -82,3 +73,9 @@ def test_oidc_rejects_userinfo_token_resolution_when_disabled() -> None:
 def test_oidc_userinfo_token_resolution_defaults_to_false() -> None:
     config = OIDCConfig(enabled=True, issuer="https://sso.example.com", audience="nemo-helix")
     assert config.resolve_opaque_tokens_via_userinfo is False
+
+
+@pytest.mark.parametrize("name", ["", "login state", "login;state", "Path", "nhx_session"])
+def test_server_sessions_reject_invalid_login_state_cookie_name(name: str) -> None:
+    with pytest.raises(ValidationError, match="login_state_cookie_name"):
+        OIDCServerSessionsConfig(encryption_key_env_var="SESSION_KEY", login_state_cookie_name=name)

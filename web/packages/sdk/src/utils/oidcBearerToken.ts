@@ -3,7 +3,7 @@
 
 import { User } from 'oidc-client-ts';
 
-export type OidcBearerTokenSource = 'access_token';
+export type OidcBearerTokenSource = 'access_token' | 'id_token';
 
 interface OidcUserStorage {
   getItem(key: string): string | null;
@@ -14,7 +14,7 @@ const parseBearerTokenSource = (
   configuredSource: string | undefined
 ): OidcBearerTokenSource | undefined => {
   if (!configuredSource) return 'access_token';
-  if (configuredSource === 'access_token') {
+  if (configuredSource === 'access_token' || configuredSource === 'id_token') {
     return configuredSource;
   }
   return undefined;
@@ -30,7 +30,7 @@ export const selectOidcBearerToken = (
   if (!source) return undefined;
   if (user.expired) return undefined;
 
-  const token = user.access_token;
+  const token = user[source];
   if (!token) return undefined;
   return token;
 };

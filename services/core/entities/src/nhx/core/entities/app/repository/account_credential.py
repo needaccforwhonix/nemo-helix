@@ -204,9 +204,8 @@ class AccountCredentialStore:
         new_handle: str,
         expires_at: datetime | None,
         public_metadata: dict[str, Any],
-        encrypted_payload: str,
     ) -> AccountCredentialRecord | None:
-        """Replace an active credential with a newly issued handle in one transaction."""
+        """Replace an active credential with a new handle, carrying over its encrypted payload."""
         row = DBAccountCredential(
             id=generate_entity_id("account_credential"),
             owner_account_id=record.owner_account_id,
@@ -217,7 +216,7 @@ class AccountCredentialStore:
             issued_at=_utcnow(),
             expires_at=_naive_utc(expires_at) if expires_at is not None else None,
             public_metadata=public_metadata,
-            encrypted_payload=encrypted_payload,
+            encrypted_payload=record.encrypted_payload,
         )
         try:
             async with self.session_maker() as session:

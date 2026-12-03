@@ -4,16 +4,17 @@
 """Server-side OIDC login broker for browser and CLI user authentication.
 
 The auth service completes brokered public and confidential OAuth flows. The
-browser receives an HTTP-only session cookie. The CLI receives a provider access
-token and an opaque NeMo refresh handle. Provider refresh tokens and
-confidential-client secrets never leave this service.
+browser receives an HTTP-only session cookie. The CLI receives Helix
+credentials. Provider tokens and confidential-client secrets stay in the auth
+service.
 """
 
 from __future__ import annotations
 
 import json
 import secrets
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
@@ -22,9 +23,16 @@ import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from nhx.common.api.common import ErrorResponse
-from nhx.common.auth.token_resolver import resolve_bearer_token
+from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
+from nhx.common.auth.jwt import JWTValidator
+from nhx.common.auth.token_claims import TokenClaims, scopes_from_claim
 from nhx.common.config import get_auth_config, get_platform_config
-from nhx.common.config.base import OIDCConfidentialClientConfig, OIDCPublicClientConfig
+from nhx.common.config.base import (
+    OIDCConfidentialClientConfig,
+    OIDCPublicClientConfig,
+    OIDCServerSessionsConfig,
+    OIDCTokenSource,
+)
 from nhx.core.auth.app.account_resolution import get_account_session_maker
 from nhx.core.auth.oidc_broker.crypto import (
     client_secret_basic_header,
@@ -39,9 +47,11 @@ from nhx.core.auth.oidc_broker.web_session import (
     WEB_SESSION_CSRF_HEADER,
     WEB_SESSION_CSRF_VALUE,
     WEB_SESSION_VERSION,
+    principal_from_record,
     resolve_web_session,
 )
 from nhx.core.entities.app.repository import (
+    AccountCredentialConflictError,
     AccountCredentialRecord,
     AccountCredentialStore,
     AccountIdentityStore,
@@ -56,8 +66,6 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _LOGIN_TTL_SECONDS = 600
 _TOKEN_AUTHORIZATION_CODE_TTL_SECONDS = 120
 _WEB_SESSION_TTL_SECONDS = 60 * 60 * 8
-_BROKER_REFRESH_TTL_SECONDS = 60 * 60 * 24 * 30
-_DEFAULT_TOKEN_EXPIRES_IN_SECONDS = 3600
 
 
 class TokenAuthorizationStart(BaseModel):
@@ -132,6 +140,7 @@ class BrokerClient:
     token_endpoint: str
     redirect_uri: str
     default_scopes: str
+    bearer_token_source: OIDCTokenSource
     client_secret_env_var: str | None = None
 
 
@@ -164,6 +173,7 @@ def _broker_client(name: BrokerClientName) -> BrokerClient:
             token_endpoint=_required_endpoint(public.token_endpoint),
             redirect_uri=f"{advertised_base_url}/apis/auth/v2/login/callback",
             default_scopes=public.default_scopes,
+            bearer_token_source=public.bearer_token_source,
         )
 
     confidential = _require_confidential()
@@ -174,6 +184,7 @@ def _broker_client(name: BrokerClientName) -> BrokerClient:
         token_endpoint=_required_endpoint(confidential.token_endpoint),
         redirect_uri=confidential.login_redirect_uri,
         default_scopes=confidential.default_scopes,
+        bearer_token_source=confidential.bearer_token_source,
         client_secret_env_var=confidential.client_secret_env_var,
     )
 
@@ -193,11 +204,15 @@ def _required_endpoint(value: str | None) -> str:
     return value
 
 
-def _session_encryption_key() -> str:
+def _server_sessions_config() -> OIDCServerSessionsConfig:
     sessions = get_auth_config().oidc.server_sessions
     if sessions is None:
         raise HTTPException(status_code=503, detail="OIDC server-side login is not available")
-    return _required_env(sessions.encryption_key_env_var)
+    return sessions
+
+
+def _session_encryption_key() -> str:
+    return _required_env(_server_sessions_config().encryption_key_env_var)
 
 
 def _encrypted_tokens(tokens: dict[str, object]) -> str:
@@ -217,19 +232,35 @@ def _decrypted_tokens(record: AccountCredentialRecord) -> dict[str, object]:
     return payload
 
 
+async def _login_claims(client: BrokerClient, tokens: dict[str, object], nonce: str | None) -> TokenClaims:
+    source = client.bearer_token_source
+    token = tokens.get(source)
+    if not isinstance(token, str) or not token:
+        raise HTTPException(status_code=502, detail="Identity provider token response was incomplete")
+
+    config = get_auth_config()
+    validator = JWTValidator(config)
+    if source == "id_token":
+        if not nonce:
+            raise HTTPException(status_code=400, detail="Login transaction is missing its nonce")
+        claims = await validator.validate_login_id_token(token, client_id=client.client_id, nonce=nonce)
+    else:
+        claims = await validator.validate_token(token) if config.oidc.enabled or config.allow_unsigned_jwt else None
+    if claims is None:
+        raise HTTPException(status_code=401, detail=f"Identity provider returned an invalid {source}")
+
+    return claims
+
+
 async def _resolve_identity(
+    client: BrokerClient,
     tokens: dict[str, object],
     identity_store: AccountIdentityStore,
-) -> tuple[AccountIdentityRecord, dict[str, Any]]:
-    bearer_token = tokens.get("access_token")
-    if not isinstance(bearer_token, str):
-        raise HTTPException(status_code=502, detail="Identity provider token response was incomplete")
-    resolved = await resolve_bearer_token(get_auth_config(), bearer_token, skip_access_key_check=True)
-    if resolved is None or resolved.token_kind != "oidc_access_token":
-        raise HTTPException(status_code=401, detail="Identity provider returned an invalid access_token")
-
-    claims = resolved.claims
+    nonce: str | None,
+) -> tuple[AccountIdentityRecord, dict[str, Any], TokenClaims]:
+    claims = await _login_claims(client, tokens, nonce)
     raw_claims = dict(claims.raw_claims)
+    raw_claims.pop("nonce", None)
     display_name = raw_claims.get("name")
     identity = await identity_store.resolve_or_materialize(
         issuer=get_auth_config().oidc.issuer,
@@ -241,17 +272,39 @@ async def _resolve_identity(
         claims_snapshot=raw_claims,
         linked_via="oidc_broker_login",
     )
+    return identity, _sign_in_metadata(claims), claims
+
+
+def _sign_in_metadata(claims: TokenClaims) -> dict[str, Any]:
     aliases = [claims.subject]
     if claims.email and claims.email not in aliases:
         aliases.append(claims.email)
-    return identity, {
+    return {
         "principal_id": claims.subject,
         "email": claims.email,
-        # Sessions without this version predate the verified-email check and are not accepted.
         "session_version": WEB_SESSION_VERSION,
         "groups": list(claims.groups),
         "authz_aliases": aliases,
     }
+
+
+def _provider_grant_metadata(claims: TokenClaims, tokens: dict[str, object], requested_at: int) -> dict[str, object]:
+    now = int(datetime.now(timezone.utc).timestamp())
+    expires_at = claims.raw_claims.get("exp")
+    expires_in = tokens.get("expires_in")
+    deadlines = [expires_at] if type(expires_at) is int else []
+    if type(expires_in) is int:
+        deadlines.append(requested_at + expires_in)
+    if not deadlines:
+        raise HTTPException(status_code=502, detail="Identity provider access token did not specify an expiry")
+    expiry = min(deadlines)
+    if expiry <= now:
+        raise HTTPException(status_code=401, detail="Identity provider access token has expired")
+    scopes = claims.scopes
+    if not scopes:
+        prefix = get_auth_config().oidc.effective_scope_prefix or ""
+        scopes = [scope.removeprefix(prefix) for scope in scopes_from_claim(tokens.get("scope"))]
+    return {"provider_grant_expires_at": expiry, "scopes": scopes}
 
 
 async def _finish_token_authorization(
@@ -260,9 +313,15 @@ async def _finish_token_authorization(
     credential_store: AccountCredentialStore,
     identity_store: AccountIdentityStore,
 ) -> RedirectResponse:
-    client = _broker_client(_broker_client_name(payload["oidc_client"]))
-    tokens = await _exchange_code(client, code, payload["verifier"])
-    identity, metadata = await _resolve_identity(tokens, identity_store)
+    client = _bound_broker_client(payload)
+    tokens, requested_at = await _exchange_code(client, code, payload["verifier"])
+    identity, metadata, claims = await _resolve_identity(client, tokens, identity_store, payload.get("nonce"))
+    provider_refresh = tokens.get("refresh_token")
+    encrypted_refresh = None
+    if client.bearer_token_source == "access_token":
+        metadata.update(_provider_grant_metadata(claims, tokens, requested_at))
+        if isinstance(provider_refresh, str) and provider_refresh:
+            encrypted_refresh = _encrypted_tokens({"refresh_token": provider_refresh})
     one_time = secrets.token_urlsafe(32)
     await credential_store.create(
         credential_type="token_authorization_code",
@@ -274,8 +333,10 @@ async def _finish_token_authorization(
             **metadata,
             "code_challenge": payload["cli_code_challenge"],
             "oidc_client": client.name,
+            "client_id": client.client_id,
+            "login_token_source": client.bearer_token_source,
         },
-        encrypted_payload=_encrypted_tokens(tokens),
+        encrypted_payload=encrypted_refresh,
     )
     redirect_url = URL(payload["redirect_uri"]).include_query_params(code=one_time, state=payload["cli_state"])
     return RedirectResponse(str(redirect_url), status_code=302)
@@ -294,21 +355,24 @@ def _finish_token_authorization_error(
     return RedirectResponse(str(redirect_url), status_code=302)
 
 
-def _authorization_redirect_url(*, client: BrokerClient, state: str, verifier: str) -> str:
-    return str(
-        URL(client.authorization_endpoint).include_query_params(
-            response_type="code",
-            client_id=client.client_id,
-            redirect_uri=client.redirect_uri,
-            state=state,
-            code_challenge=pkce_challenge(verifier),
-            code_challenge_method="S256",
-            scope=client.default_scopes,
-        )
+def _authorization_redirect_url(*, client: BrokerClient, state: str, verifier: str, nonce: str | None) -> str:
+    url = URL(client.authorization_endpoint).include_query_params(
+        response_type="code",
+        client_id=client.client_id,
+        redirect_uri=client.redirect_uri,
+        state=state,
+        code_challenge=pkce_challenge(verifier),
+        code_challenge_method="S256",
+        scope=client.default_scopes,
     )
+    if client.bearer_token_source == "id_token":
+        if not nonce:
+            raise HTTPException(status_code=400, detail="Login transaction is missing its nonce")
+        url = url.include_query_params(nonce=nonce)
+    return str(url)
 
 
-async def _exchange_code(client: BrokerClient, code: str, verifier: str) -> dict[str, object]:
+async def _exchange_code(client: BrokerClient, code: str, verifier: str) -> tuple[dict[str, object], int]:
     return await _post_token(
         client,
         {
@@ -320,7 +384,7 @@ async def _exchange_code(client: BrokerClient, code: str, verifier: str) -> dict
     )
 
 
-async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> dict[str, object]:
+async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> tuple[dict[str, object], int]:
     headers: dict[str, str] = {}
     if client_config.client_secret_env_var is None:
         form = {**form, "client_id": client_config.client_id}
@@ -329,6 +393,8 @@ async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> dict
         headers["Authorization"] = client_secret_basic_header(client_config.client_id, secret)
     try:
         async with httpx.AsyncClient() as client:
+            # The request start is a conservative bound on when the provider issued the grant.
+            requested_at = int(datetime.now(timezone.utc).timestamp())
             response = await client.post(client_config.token_endpoint, data=form, headers=headers)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Identity provider token request failed") from exc
@@ -340,7 +406,7 @@ async def _post_token(client_config: BrokerClient, form: dict[str, str]) -> dict
         raise HTTPException(status_code=502, detail="Identity provider token response was invalid") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=502, detail="Identity provider token response was invalid")
-    return payload
+    return payload, requested_at
 
 
 def _loopback_redirect(redirect_uri: str) -> None:
@@ -375,8 +441,14 @@ def _broker_client_name(value: object) -> BrokerClientName:
     raise HTTPException(status_code=400, detail="OIDC broker client was not found")
 
 
-def _credential_client(record: AccountCredentialRecord) -> BrokerClient:
-    return _broker_client(_broker_client_name(record.public_metadata.get("oidc_client")))
+def _bound_broker_client(metadata: dict[str, Any]) -> BrokerClient:
+    client = _broker_client(_broker_client_name(metadata.get("oidc_client")))
+    if (
+        metadata.get("login_token_source", "access_token") != client.bearer_token_source
+        or metadata.get("client_id", client.client_id) != client.client_id
+    ):
+        raise HTTPException(status_code=400, detail="OIDC login configuration changed; sign in again")
+    return client
 
 
 _REDIRECT_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -407,6 +479,7 @@ async def start_web_session_login(
 ) -> RedirectResponse:
     selected_client = _broker_client(client)
     verifier = secrets.token_urlsafe(48)
+    nonce = secrets.token_urlsafe(32)
     state = secrets.token_urlsafe(24)
     await store.put(
         "web_session_txn",
@@ -415,13 +488,26 @@ async def start_web_session_login(
             "verifier": verifier,
             "return_to": _return_path(return_to),
             "oidc_client": selected_client.name,
+            "client_id": selected_client.client_id,
+            "login_token_source": selected_client.bearer_token_source,
+            "nonce": nonce,
         },
         ttl_seconds=_LOGIN_TTL_SECONDS,
     )
-    return RedirectResponse(
-        _authorization_redirect_url(client=selected_client, state=state, verifier=verifier),
+    response = RedirectResponse(
+        _authorization_redirect_url(client=selected_client, state=state, verifier=verifier, nonce=nonce),
         status_code=302,
     )
+    if selected_client.bearer_token_source == "id_token":
+        response.set_cookie(
+            _server_sessions_config().login_state_cookie_name,
+            state,
+            max_age=_LOGIN_TTL_SECONDS,
+            httponly=True,
+            secure=True,
+            samesite="lax",
+        )
+    return response
 
 
 @router.get(
@@ -431,6 +517,7 @@ async def start_web_session_login(
     responses=_REDIRECT_RESPONSES,
 )
 async def token_authorization_callback(
+    request: Request,
     state: str,
     store: LoginStore,
     credential_store: CredentialStore,
@@ -458,9 +545,17 @@ async def token_authorization_callback(
         raise HTTPException(status_code=400, detail="Login callback returned an error")
     if code is None:
         raise HTTPException(status_code=400, detail="Login callback did not include an authorization code")
-    selected_client = _broker_client(_broker_client_name(record.payload["oidc_client"]))
-    tokens = await _exchange_code(selected_client, code, record.payload["verifier"])
-    identity, metadata = await _resolve_identity(tokens, identity_store)
+    selected_client = _bound_broker_client(record.payload)
+    state_cookie_name = None
+    if selected_client.bearer_token_source == "id_token":
+        state_cookie_name = _server_sessions_config().login_state_cookie_name
+        browser_state = request.cookies.get(state_cookie_name, "")
+        if not secrets.compare_digest(browser_state.encode(), state.encode()):
+            raise HTTPException(status_code=400, detail="Login transaction does not match this browser")
+    tokens, _ = await _exchange_code(selected_client, code, record.payload["verifier"])
+    identity, metadata, _ = await _resolve_identity(
+        selected_client, tokens, identity_store, record.payload.get("nonce")
+    )
     session_id = secrets.token_urlsafe(32)
     await credential_store.create(
         credential_type="web_session",
@@ -469,9 +564,11 @@ async def token_authorization_callback(
         account_identity_id=identity.identity_id,
         expires_at=datetime.now(timezone.utc) + timedelta(seconds=_WEB_SESSION_TTL_SECONDS),
         public_metadata={**metadata, "oidc_client": selected_client.name},
-        encrypted_payload=_encrypted_tokens(tokens),
+        encrypted_payload=_encrypted_tokens(tokens) if selected_client.bearer_token_source == "access_token" else None,
     )
     response = RedirectResponse(record.payload["return_to"], status_code=302)
+    if state_cookie_name is not None:
+        response.delete_cookie(state_cookie_name, httponly=True, secure=True, samesite="lax")
     response.set_cookie(
         WEB_SESSION_COOKIE,
         session_id,
@@ -547,6 +644,7 @@ async def start_token_authorization(
     selected_client = _broker_client(client)
     _loopback_redirect(body.redirect_uri)
     verifier = secrets.token_urlsafe(48)
+    nonce = secrets.token_urlsafe(32)
     transaction_id = secrets.token_urlsafe(24)
     await store.put(
         "token_authorization_txn",
@@ -557,6 +655,9 @@ async def start_token_authorization(
             "cli_code_challenge": body.code_challenge,
             "cli_state": body.state,
             "oidc_client": selected_client.name,
+            "client_id": selected_client.client_id,
+            "login_token_source": selected_client.bearer_token_source,
+            "nonce": nonce,
         },
         ttl_seconds=_LOGIN_TTL_SECONDS,
     )
@@ -577,9 +678,10 @@ async def continue_token_authorization(transaction_id: str, store: LoginStore) -
         raise HTTPException(status_code=400, detail="Login transaction was not found")
     return RedirectResponse(
         _authorization_redirect_url(
-            client=_broker_client(_broker_client_name(record.payload["oidc_client"])),
+            client=_bound_broker_client(record.payload),
             state=transaction_id,
             verifier=record.payload["verifier"],
+            nonce=record.payload.get("nonce"),
         ),
         status_code=302,
     )
@@ -621,69 +723,131 @@ async def broker_token(
         record = await credential_store.consume_active("token_authorization_code", body.code)
         if record is None:
             raise HTTPException(status_code=400, detail="Login code was not found")
-        client = _credential_client(record)
-        tokens = _decrypted_tokens(record)
-        provider_refresh = tokens.get("refresh_token")
-        refresh_handle: str | None = None
-        if isinstance(provider_refresh, str):
-            refresh_handle = secrets.token_urlsafe(32)
-            await credential_store.create(
-                credential_type="broker_refresh",
-                handle=refresh_handle,
-                owner_account_id=record.owner_account_id,
-                subject_account_id=record.subject_account_id,
-                account_identity_id=record.account_identity_id,
-                expires_at=datetime.now(timezone.utc) + timedelta(seconds=_BROKER_REFRESH_TTL_SECONDS),
-                public_metadata=record.public_metadata,
-                encrypted_payload=_encrypted_tokens(tokens),
-            )
-        return _token_response(tokens, refresh_handle=refresh_handle)
+        _bound_broker_client(record.public_metadata)
+        return await _helix_token_response(record, credential_store)
 
     record = await credential_store.get_active("broker_refresh", body.refresh_token)
     if record is None:
         raise HTTPException(status_code=400, detail="Refresh token was not found")
-    client = _credential_client(record)
-    stored = _decrypted_tokens(record)
-    provider_refresh = stored.get("refresh_token")
-    if not isinstance(provider_refresh, str):
-        raise HTTPException(status_code=400, detail="Refresh token was not found")
-    refreshed = await _post_token(
-        client,
-        {"grant_type": "refresh_token", "refresh_token": provider_refresh},
-    )
-    if not isinstance(refreshed.get("refresh_token"), str):
-        refreshed["refresh_token"] = provider_refresh
-    refresh_handle = secrets.token_urlsafe(32)
-    response = _token_response(refreshed, refresh_handle=refresh_handle)
-    rotated = await credential_store.rotate_active(
-        record,
-        new_handle=refresh_handle,
-        expires_at=datetime.now(timezone.utc) + timedelta(seconds=_BROKER_REFRESH_TTL_SECONDS),
-        public_metadata=record.public_metadata,
-        encrypted_payload=_encrypted_tokens(refreshed),
-    )
-    if rotated is None:
-        raise HTTPException(status_code=400, detail="Refresh token was not found")
-    return response
+    client = _bound_broker_client(record.public_metadata)
+    if client.bearer_token_source == "access_token" and "provider_grant_expires_at" not in record.public_metadata:
+        raise HTTPException(status_code=401, detail="Sign-in authorization is unavailable; sign in again")
+    if client.bearer_token_source == "access_token" and record.encrypted_payload is not None:
+        return await _refresh_with_provider(client, record, credential_store)
+    return await _helix_token_response(record, credential_store)
 
 
-def _token_response(
-    payload: dict[str, object],
-    *,
-    refresh_handle: str | None,
+async def _refresh_with_provider(
+    client: BrokerClient, record: AccountCredentialRecord, credential_store: AccountCredentialStore
 ) -> dict[str, str | int]:
-    bearer_token = payload.get("access_token")
-    if not isinstance(bearer_token, str) or not bearer_token:
-        raise HTTPException(
-            status_code=502,
-            detail="Identity provider token response did not include access_token",
+    if record.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail="Refresh already in progress")
+    try:
+        record = await credential_store.update(replace(record, status="ROTATING"))
+    except AccountCredentialConflictError as exc:
+        raise HTTPException(status_code=409, detail="Refresh already in progress") from exc
+
+    try:
+        grant_expiry = record.public_metadata.get("provider_grant_expires_at")
+        usable_pending_grant = (
+            record.public_metadata.get("provider_grant_pending") is True
+            and type(grant_expiry) is int
+            and grant_expiry > int(datetime.now(timezone.utc).timestamp())
         )
-    expires_in = payload.get("expires_in")
-    response: dict[str, str | int] = {
-        "access_token": bearer_token,
+        if not usable_pending_grant:
+            renewed = await _renew_provider_grant(client, record)
+            record = await credential_store.update(renewed)
+        return await _helix_token_response(record, credential_store)
+    except BaseException:
+        with suppress(AccountCredentialConflictError):
+            await credential_store.update(replace(record, status="ACTIVE"))
+        raise
+
+
+async def _renew_provider_grant(client: BrokerClient, record: AccountCredentialRecord) -> AccountCredentialRecord:
+    provider_refresh = _decrypted_tokens(record).get("refresh_token")
+    if not isinstance(provider_refresh, str) or not provider_refresh:
+        raise HTTPException(status_code=401, detail="Sign-in authorization is unavailable")
+    tokens, requested_at = await _post_token(client, {"grant_type": "refresh_token", "refresh_token": provider_refresh})
+    claims = await _login_claims(client, tokens, nonce=None)
+    if claims.subject != record.public_metadata.get("principal_id"):
+        raise HTTPException(status_code=401, detail="Identity provider refresh changed the sign-in subject")
+    grant = _provider_grant_metadata(claims, tokens, requested_at)
+    previous_scopes = scopes_from_claim(record.public_metadata.get("scopes"))
+    renewed_scopes = scopes_from_claim(grant["scopes"])
+    if previous_scopes and (not renewed_scopes or not set(renewed_scopes).issubset(previous_scopes)):
+        raise HTTPException(status_code=401, detail="Identity provider refresh did not preserve the authorized scopes")
+    new_refresh = tokens.get("refresh_token")
+    return replace(
+        record,
+        public_metadata={
+            **record.public_metadata,
+            **_sign_in_metadata(claims),
+            **grant,
+            "provider_grant_pending": True,
+        },
+        encrypted_payload=_encrypted_tokens(
+            {"refresh_token": new_refresh if isinstance(new_refresh, str) and new_refresh else provider_refresh}
+        ),
+    )
+
+
+async def _helix_token_response(
+    record: AccountCredentialRecord, credential_store: AccountCredentialStore
+) -> dict[str, str | int]:
+    principal = principal_from_record(record)
+    if principal is None:
+        raise HTTPException(status_code=401, detail="Sign-in identity is unavailable")
+    now = datetime.now(timezone.utc)
+    if record.credential_type == "token_authorization_code":
+        # Use the same sign-in lifetime as a web session.
+        expires_at = record.issued_at + timedelta(seconds=_WEB_SESSION_TTL_SECONDS)
+    else:
+        expires_at = record.expires_at
+    if expires_at is None:
+        raise HTTPException(status_code=401, detail="Sign-in identity is unavailable")
+    token_expiry = min(int(now.timestamp()) + BROKER_ACCESS_TOKEN_TTL_SECONDS, int(expires_at.timestamp()))
+    scopes: list[str] = []
+    if record.public_metadata.get("login_token_source", "access_token") == "access_token":
+        grant_expiry = record.public_metadata.get("provider_grant_expires_at")
+        if type(grant_expiry) is not int:
+            raise HTTPException(status_code=401, detail="Sign-in authorization is unavailable; sign in again")
+        token_expiry = min(token_expiry, grant_expiry)
+        scopes = scopes_from_claim(record.public_metadata.get("scopes"))
+    if token_expiry <= int(now.timestamp()):
+        raise HTTPException(status_code=401, detail="Sign-in has expired")
+    try:
+        token = await mint_broker_access_token(get_auth_config(), principal, token_expiry, scopes)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Helix token signing is unavailable") from exc
+
+    refresh_handle = secrets.token_urlsafe(32)
+    metadata = dict(record.public_metadata)
+    metadata.pop("provider_grant_pending", None)
+    if record.credential_type == "token_authorization_code":
+        await credential_store.create(
+            credential_type="broker_refresh",
+            handle=refresh_handle,
+            owner_account_id=record.owner_account_id,
+            subject_account_id=record.subject_account_id,
+            account_identity_id=record.account_identity_id,
+            expires_at=expires_at,
+            public_metadata=metadata,
+            encrypted_payload=record.encrypted_payload,
+        )
+    elif (
+        await credential_store.rotate_active(
+            record,
+            new_handle=refresh_handle,
+            expires_at=expires_at,
+            public_metadata=metadata,
+        )
+        is None
+    ):
+        raise HTTPException(status_code=400, detail="Refresh token was not found")
+    return {
+        "access_token": token,
         "token_type": "Bearer",
-        "expires_in": expires_in if isinstance(expires_in, int) else _DEFAULT_TOKEN_EXPIRES_IN_SECONDS,
+        "expires_in": max(0, token_expiry - int(datetime.now(timezone.utc).timestamp())),
+        "refresh_token": refresh_handle,
     }
-    if refresh_handle is not None:
-        response["refresh_token"] = refresh_handle
-    return response

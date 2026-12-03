@@ -7,13 +7,15 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from nemo_helix_plugin.auth.types import ResolvedTokenKind as PublicResolvedTokenKind
 from nhx.common.config import AuthConfig
 
+from .broker_tokens import is_broker_access_token_candidate, validate_broker_access_token
 from .jwt import JWTValidator
 from .models import Principal
 from .token_claims import SUBJECT_ALIASES_CLAIM, TokenClaims
 
-ResolvedTokenKind = Literal["access_key", "oidc_access_token", "workload_access_token", "workload_subject_token"]
+ResolvedTokenKind = PublicResolvedTokenKind | Literal["helix_user_access_token"]
 
 
 def _identity_aliases(subject: str, email: str | None) -> list[str]:
@@ -77,7 +79,7 @@ class ResolvedBearerToken:
 
     @property
     def principal(self) -> Principal:
-        if self.token_kind == "workload_access_token":
+        if self.token_kind in ("helix_user_access_token", "workload_access_token"):
             return _workload_access_principal_from_claims(self.claims)
         return _direct_principal_from_claims(self.claims)
 
@@ -103,6 +105,12 @@ async def resolve_bearer_token(
     extra_resolvers: Sequence[ExtraBearerTokenResolver] = (),
     skip_access_key_check: bool = False,
 ) -> ResolvedBearerToken | None:
+    if is_broker_access_token_candidate(token):
+        claims = await validate_broker_access_token(config, token)
+        if claims is None:
+            return None
+        return ResolvedBearerToken(claims=claims, token_kind="helix_user_access_token")
+
     if config.access_keys.enabled and not skip_access_key_check:
         from .access_keys import is_access_key_token_candidate, validate_access_key_token
 
@@ -121,11 +129,31 @@ async def resolve_bearer_token(
         if resolved is not None:
             return resolved
 
+    public = config.oidc.public_client
+    confidential = config.oidc.confidential_client
+    if (public is not None and public.server_side_sessions) or (public is None and confidential is not None):
+        return None
     if not config.oidc.enabled and not config.allow_unsigned_jwt:
         return None
 
     validator = jwt_validator or JWTValidator(config)
+    if public is not None and public.bearer_token_source == "id_token":
+        claims = await validator.validate_direct_id_token(token, client_id=public.client_id)
+        return ResolvedBearerToken(claims=claims, token_kind="oidc_access_token") if claims is not None else None
+
     oidc_claims = await validator.validate_token(token)
     if oidc_claims is None:
         return None
+    if public is not None and (
+        "nonce" in oidc_claims.raw_claims
+        or oidc_claims.raw_claims.get("token_use") == "id"
+        or oidc_claims.raw_claims.get("typ") == "ID"
+    ):
+        return None
+    if confidential is not None and public is not None:
+        client_claims = [
+            oidc_claims.raw_claims[name] for name in ("client_id", "azp", "appid") if name in oidc_claims.raw_claims
+        ]
+        if not client_claims or any(claim != public.client_id for claim in client_claims):
+            return None
     return ResolvedBearerToken(claims=oidc_claims, token_kind="oidc_access_token")
